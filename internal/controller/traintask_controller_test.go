@@ -28,6 +28,9 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	trainerv1alpha1 "github.com/kubeflow/trainer/v2/pkg/apis/trainer/v1alpha1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	trainjobv1alpha1 "github.com/scclabs/trainjob/api/v1alpha1"
 	"github.com/scclabs/trainjob/internal/render"
@@ -768,5 +771,76 @@ func TestMaxPreemptionsZeroIsHonored(t *testing.T) {
 	if got.Status.Phase != trainjobv1alpha1.PhaseInterrupted || got.Status.Reason != trainjobv1alpha1.ReasonPreemptionsExhausted {
 		t.Fatalf("phase=%q reason=%q, want Interrupted/PreemptionsExhausted when MaxPreemptions=0",
 			got.Status.Phase, got.Status.Reason)
+	}
+}
+
+func TestStartOrQueueRespectsWebhookInjectedSuspend(t *testing.T) {
+	tk := task("kueue-mutated", 1, 0)
+	tk.Status = trainjobv1alpha1.TrainTaskStatus{}
+	tk.Spec.QueueName = render.NoQueue
+	tk.Spec.FaultTolerance.AutoRestart = false
+	tk.Spec.FaultTolerance.MaxRestarts = 0
+
+	s := testScheme(t)
+	c := fake.NewClientBuilder().
+		WithScheme(s).
+		WithStatusSubresource(&trainjobv1alpha1.TrainTask{}).
+		WithObjects(tk).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Create: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				// Simulate a cluster admission webhook (e.g. Kueue LocalQueue defaulting)
+				// forcing Spec.Suspend=true even when TrainTask opted out with queueName="none".
+				if tj, ok := obj.(*trainerv1alpha1.TrainJob); ok {
+					if tj.Labels == nil {
+						tj.Labels = map[string]string{}
+					}
+					tj.Labels[render.QueueNameLabel] = "default"
+					tj.Spec.Suspend = new(true)
+				}
+				return cl.Create(ctx, obj, opts...)
+			},
+		}).
+		Build()
+
+	r := &TrainTaskReconciler{
+		Client:            c,
+		Scheme:            s,
+		GPULabel:          "nvidia.com/gpu.product",
+		GPUTolerationKeys: []string{"nvidia.com/gpu"},
+		SharedMemoryRatio: 0.5,
+		Now:               func() time.Time { return fixedNow },
+	}
+
+	// Reconcile 1: TrainJob created suspended by webhook -> must enter Queued (not Starting).
+	reconcileOnce(t, r, tk.Name)
+	got := getTask(t, c, tk.Name)
+	if got.Status.Phase != trainjobv1alpha1.PhaseQueued || got.Status.PreemptionCount != 0 {
+		t.Fatalf("after webhook suspend create: phase=%q preemptions=%d, want Queued/0",
+			got.Status.Phase, got.Status.PreemptionCount)
+	}
+
+	// Reconcile 2 while still suspended: must remain Queued without charging preemption.
+	reconcileOnce(t, r, tk.Name)
+	got = getTask(t, c, tk.Name)
+	if got.Status.Phase != trainjobv1alpha1.PhaseQueued || got.Status.PreemptionCount != 0 {
+		t.Fatalf("while still suspended: phase=%q preemptions=%d, want Queued/0",
+			got.Status.Phase, got.Status.PreemptionCount)
+	}
+
+	// Simulate Kueue admitting the TrainJob by clearing Spec.Suspend.
+	var tj trainerv1alpha1.TrainJob
+	key := types.NamespacedName{Namespace: tk.Namespace, Name: render.Names(tk.Name, render.Round{RunID: 1, Round: 1})}
+	if err := c.Get(context.Background(), key, &tj); err != nil {
+		t.Fatal(err)
+	}
+	tj.Spec.Suspend = new(false)
+	if err := c.Update(context.Background(), &tj); err != nil {
+		t.Fatal(err)
+	}
+
+	reconcileOnce(t, r, tk.Name)
+	got = getTask(t, c, tk.Name)
+	if got.Status.Phase != trainjobv1alpha1.PhaseStarting {
+		t.Fatalf("after Kueue admission: phase=%q, want Starting", got.Status.Phase)
 	}
 }
