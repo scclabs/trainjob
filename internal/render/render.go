@@ -91,6 +91,13 @@ const (
 	// NoQueue is the spec.queueName value that opts a single task out of Kueue
 	// queueing even when the operator sets a default queue.
 	NoQueue = "none"
+
+	// LabelInstanceType stamps the selected Workspace InstanceType onto worker pods.
+	LabelInstanceType = "workspace.wutz.dev/instance-type"
+	// WorkspaceLabelPrefix matches Workspace coordination labels propagated to TrainingRuntime/TrainJob.
+	WorkspaceLabelPrefix = "workspace.wutz.dev/"
+	// KueuePrefix matches Kueue labels and annotations propagated to child objects.
+	KueuePrefix = "kueue.x-k8s.io/"
 )
 
 // Options carries operator-wide defaults injected into every rendered worker.
@@ -204,13 +211,15 @@ func ObjectLabels(taskName string, r Round) map[string]string {
 func TrainingRuntime(task *trainpilotv1alpha1.TrainTask, r Round, opts Options) *trainerv1alpha1.TrainingRuntime {
 	name := Names(task.Name, r)
 
-	podLabels := ObjectLabels(task.Name, r)
+	runtimeLabels := propagatedLabels(task, ObjectLabels(task.Name, r))
+	podLabels := propagatedLabels(task, ObjectLabels(task.Name, r))
 	podLabels[TrainerNodeLabel] = "trainer"
+	podAnnotations := propagatedAnnotations(task)
 
 	return &trainerv1alpha1.TrainingRuntime{
 		Name:      name,
 		Namespace: task.Namespace,
-		Labels:    ObjectLabels(task.Name, r),
+		Labels:    runtimeLabels,
 		Spec: trainerv1alpha1.TrainingRuntimeSpec{
 			MLPolicy: &trainerv1alpha1.MLPolicy{
 				NumNodes: new(task.Spec.Workers),
@@ -241,8 +250,11 @@ func TrainingRuntime(task *trainpilotv1alpha1.TrainTask, r Round, opts Options) 
 								Spec: batchv1.JobSpec{
 									BackoffLimit: new(int32(0)),
 									Template: corev1.PodTemplateSpec{
-										ObjectMeta: metav1.ObjectMeta{Labels: podLabels},
-										Spec:       WorkerPodSpec(task, r, opts),
+										ObjectMeta: metav1.ObjectMeta{
+											Labels:      podLabels,
+											Annotations: podAnnotations,
+										},
+										Spec: WorkerPodSpec(task, r, opts),
 									},
 								},
 							},
@@ -526,12 +538,14 @@ func affinity(task *trainpilotv1alpha1.TrainTask, r Round) *corev1.Affinity {
 func TrainJob(task *trainpilotv1alpha1.TrainTask, r Round, opts Options) *trainerv1alpha1.TrainJob {
 	name := Names(task.Name, r)
 	numNodes := task.Spec.Workers
-	labels := ObjectLabels(task.Name, r)
+	labels := propagatedLabels(task, ObjectLabels(task.Name, r))
+	annotations := propagatedAnnotations(task)
 
 	tj := &trainerv1alpha1.TrainJob{
-		Name:      name,
-		Namespace: task.Namespace,
-		Labels:    labels,
+		Name:        name,
+		Namespace:   task.Namespace,
+		Labels:      labels,
+		Annotations: annotations,
 		Spec: trainerv1alpha1.TrainJobSpec{
 			RuntimeRef: trainerv1alpha1.RuntimeRef{
 				Name:     name,
@@ -551,8 +565,42 @@ func TrainJob(task *trainpilotv1alpha1.TrainTask, r Round, opts Options) *traine
 	if queue := QueueName(task, opts); queue != "" {
 		labels[QueueNameLabel] = queue
 		tj.Spec.Suspend = new(true)
+	} else {
+		delete(labels, QueueNameLabel)
 	}
 	return tj
+}
+
+func propagatedLabels(task *trainpilotv1alpha1.TrainTask, owned map[string]string) map[string]string {
+	out := make(map[string]string, len(owned)+4)
+	if task != nil {
+		for k, v := range task.Labels {
+			if strings.HasPrefix(k, WorkspaceLabelPrefix) || strings.HasPrefix(k, KueuePrefix) {
+				out[k] = v
+			}
+		}
+		if task.Spec.InstanceType != "" {
+			out[LabelInstanceType] = task.Spec.InstanceType
+		}
+	}
+	maps.Copy(out, owned)
+	return out
+}
+
+func propagatedAnnotations(task *trainpilotv1alpha1.TrainTask) map[string]string {
+	if task == nil || len(task.Annotations) == 0 {
+		return nil
+	}
+	var out map[string]string
+	for k, v := range task.Annotations {
+		if strings.HasPrefix(k, KueuePrefix) {
+			if out == nil {
+				out = map[string]string{}
+			}
+			out[k] = v
+		}
+	}
+	return out
 }
 
 func gpuLabel(opts Options) string {

@@ -1,0 +1,412 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/log"
+
+	trainpilotv1alpha1 "github.com/wutz/trainpilot/api/v1alpha1"
+	"github.com/wutz/trainpilot/internal/render"
+	"github.com/wutz/trainpilot/pkg/benchmark"
+)
+
+const (
+	// BenchmarkSuiteLabel marks child TrainTasks owned by a BenchmarkSuite.
+	BenchmarkSuiteLabel = "trainpilot.wutz.dev/benchmark-suite"
+
+	condBenchmarkReady = "Ready"
+)
+
+// PodLogReader reads raw container logs for a pod.
+type PodLogReader func(ctx context.Context, namespace, podName, container string) (string, error)
+
+// BenchmarkSuiteReconciler drives a worker-count scaling BenchmarkSuite.
+type BenchmarkSuiteReconciler struct {
+	client.Client
+	Scheme    *runtime.Scheme
+	LogReader PodLogReader
+}
+
+// +kubebuilder:rbac:groups=trainpilot.wutz.dev,resources=benchmarksuites,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=trainpilot.wutz.dev,resources=benchmarksuites/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=trainpilot.wutz.dev,resources=benchmarksuites/finalizers,verbs=update
+// +kubebuilder:rbac:groups="",resources=pods/log,verbs=get
+
+// Reconcile steps sequentially through sorted WorkerCounts and records scaling efficiency.
+func (r *BenchmarkSuiteReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	logger := log.FromContext(ctx)
+
+	var suite trainpilotv1alpha1.BenchmarkSuite
+	if err := r.Get(ctx, req.NamespacedName, &suite); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	if !suite.DeletionTimestamp.IsZero() {
+		return ctrl.Result{}, nil
+	}
+
+	origStatus := suite.Status.DeepCopy()
+	suite.Status.ObservedGeneration = suite.Generation
+
+	counts := sortedUniqueCounts(suite.Spec.WorkerCounts)
+	if len(counts) == 0 {
+		suite.Status.Phase = trainpilotv1alpha1.BenchmarkPhaseFailed
+		meta.SetStatusCondition(&suite.Status.Conditions, metav1.Condition{
+			Type:               condBenchmarkReady,
+			Status:             metav1.ConditionFalse,
+			Reason:             "InvalidSpec",
+			Message:            "workerCounts must not be empty",
+			ObservedGeneration: suite.Generation,
+		})
+		return ctrl.Result{}, r.updateSuiteStatus(ctx, origStatus, &suite)
+	}
+
+	if suite.Spec.Suspend {
+		if err := r.pauseActiveStep(ctx, &suite, counts); err != nil {
+			return ctrl.Result{}, err
+		}
+		suite.Status.Phase = trainpilotv1alpha1.BenchmarkPhaseSuspended
+		meta.SetStatusCondition(&suite.Status.Conditions, metav1.Condition{
+			Type:               condBenchmarkReady,
+			Status:             metav1.ConditionFalse,
+			Reason:             "Suspended",
+			Message:            "BenchmarkSuite is suspended",
+			ObservedGeneration: suite.Generation,
+		})
+		return ctrl.Result{}, r.updateSuiteStatus(ctx, origStatus, &suite)
+	}
+
+	if suite.Status.Phase == trainpilotv1alpha1.BenchmarkPhaseFailed ||
+		suite.Status.Phase == trainpilotv1alpha1.BenchmarkPhaseSucceeded {
+		return ctrl.Result{}, nil
+	}
+
+	recorded := make(map[int32]trainpilotv1alpha1.BenchmarkScaleResult, len(suite.Status.Results))
+	for _, res := range suite.Status.Results {
+		recorded[res.Workers] = res
+	}
+
+	nextIdx := -1
+	for i, w := range counts {
+		if _, done := recorded[w]; !done {
+			nextIdx = i
+			break
+		}
+	}
+	if nextIdx < 0 {
+		suite.Status.CurrentWorkers = 0
+		suite.Status.Phase = trainpilotv1alpha1.BenchmarkPhaseSucceeded
+		meta.SetStatusCondition(&suite.Status.Conditions, metav1.Condition{
+			Type:               condBenchmarkReady,
+			Status:             metav1.ConditionTrue,
+			Reason:             "Completed",
+			Message:            "All worker counts benchmarked",
+			ObservedGeneration: suite.Generation,
+		})
+		return ctrl.Result{}, r.updateSuiteStatus(ctx, origStatus, &suite)
+	}
+
+	targetWorkers := counts[nextIdx]
+	suite.Status.CurrentWorkers = targetWorkers
+	taskName := benchmark.StepTaskName(suite.Name, targetWorkers)
+
+	var child trainpilotv1alpha1.TrainTask
+	err := r.Get(ctx, types.NamespacedName{Namespace: suite.Namespace, Name: taskName}, &child)
+	if apierrors.IsNotFound(err) {
+		desired := buildStepTrainTask(&suite, targetWorkers, taskName)
+		if err := controllerutil.SetControllerReference(&suite, desired, r.Scheme); err != nil {
+			return ctrl.Result{}, err
+		}
+		if err := r.Create(ctx, desired); err != nil {
+			return ctrl.Result{}, err
+		}
+		logger.V(1).Info("Created benchmark step task", "suite", suite.Name, "workers", targetWorkers)
+		suite.Status.Phase = trainpilotv1alpha1.BenchmarkPhaseRunning
+		meta.SetStatusCondition(&suite.Status.Conditions, metav1.Condition{
+			Type:               condBenchmarkReady,
+			Status:             metav1.ConditionFalse,
+			Reason:             "RunningStep",
+			Message:            "Running benchmark step",
+			ObservedGeneration: suite.Generation,
+		})
+		return ctrl.Result{}, r.updateSuiteStatus(ctx, origStatus, &suite)
+	}
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+
+	if child.Status.Phase == trainpilotv1alpha1.PhaseStopped && child.Spec.DesiredState == trainpilotv1alpha1.DesiredStateStopped {
+		applyRunControl(&child.Spec, true)
+		if err := r.Update(ctx, &child); err != nil {
+			return ctrl.Result{}, err
+		}
+		suite.Status.Phase = trainpilotv1alpha1.BenchmarkPhaseRunning
+		return ctrl.Result{}, r.updateSuiteStatus(ctx, origStatus, &suite)
+	}
+
+	if !child.Status.Phase.IsTerminal() {
+		suite.Status.Phase = trainpilotv1alpha1.BenchmarkPhaseRunning
+		return ctrl.Result{}, r.updateSuiteStatus(ctx, origStatus, &suite)
+	}
+
+	stepResult := trainpilotv1alpha1.BenchmarkScaleResult{
+		Workers:  targetWorkers,
+		TaskName: taskName,
+		Phase:    child.Status.Phase,
+	}
+	if child.Status.Phase == trainpilotv1alpha1.PhaseSucceeded {
+		if m := r.readStepMetric(ctx, &child); m != nil {
+			stepResult.Metric = m
+		}
+	}
+	suite.Status.Results = append(suite.Status.Results, stepResult)
+	recomputeBenchmarkAggregates(&suite)
+
+	if child.Status.Phase != trainpilotv1alpha1.PhaseSucceeded {
+		suite.Status.Phase = trainpilotv1alpha1.BenchmarkPhaseFailed
+		meta.SetStatusCondition(&suite.Status.Conditions, metav1.Condition{
+			Type:               condBenchmarkReady,
+			Status:             metav1.ConditionFalse,
+			Reason:             "StepFailed",
+			Message:            "Benchmark step failed",
+			ObservedGeneration: suite.Generation,
+		})
+		return ctrl.Result{}, r.updateSuiteStatus(ctx, origStatus, &suite)
+	}
+
+	if nextIdx+1 >= len(counts) {
+		suite.Status.CurrentWorkers = 0
+		suite.Status.Phase = trainpilotv1alpha1.BenchmarkPhaseSucceeded
+		meta.SetStatusCondition(&suite.Status.Conditions, metav1.Condition{
+			Type:               condBenchmarkReady,
+			Status:             metav1.ConditionTrue,
+			Reason:             "Completed",
+			Message:            "All worker counts benchmarked",
+			ObservedGeneration: suite.Generation,
+		})
+		return ctrl.Result{}, r.updateSuiteStatus(ctx, origStatus, &suite)
+	}
+
+	suite.Status.Phase = trainpilotv1alpha1.BenchmarkPhaseRunning
+	if err := r.updateSuiteStatus(ctx, origStatus, &suite); err != nil {
+		return ctrl.Result{}, err
+	}
+	return ctrl.Result{RequeueAfter: time.Millisecond}, nil
+}
+
+func (r *BenchmarkSuiteReconciler) pauseActiveStep(
+	ctx context.Context,
+	suite *trainpilotv1alpha1.BenchmarkSuite,
+	counts []int32,
+) error {
+	for _, w := range counts {
+		taskName := benchmark.StepTaskName(suite.Name, w)
+		var child trainpilotv1alpha1.TrainTask
+		err := r.Get(ctx, types.NamespacedName{Namespace: suite.Namespace, Name: taskName}, &child)
+		if apierrors.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !child.Status.Phase.IsTerminal() && child.Spec.WantsRunning() {
+			applyRunControl(&child.Spec, false)
+			if err := r.Update(ctx, &child); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (r *BenchmarkSuiteReconciler) readStepMetric(
+	ctx context.Context,
+	task *trainpilotv1alpha1.TrainTask,
+) *trainpilotv1alpha1.BenchmarkMetric {
+	if r.LogReader == nil {
+		return nil
+	}
+	podName := findRankZeroPodName(ctx, r.Client, task)
+	if podName == "" {
+		return nil
+	}
+	raw, err := r.LogReader(ctx, task.Namespace, podName, render.NodeContainerName)
+	if err != nil || raw == "" {
+		return nil
+	}
+	m, ok := benchmark.ParseMetric(raw)
+	if !ok {
+		return nil
+	}
+	return m
+}
+
+func findRankZeroPodName(ctx context.Context, c client.Reader, task *trainpilotv1alpha1.TrainTask) string {
+	for _, w := range task.Status.Workers {
+		if w.WorkerIndex == 0 && w.Name != "" {
+			return w.Name
+		}
+	}
+	pods := &corev1.PodList{}
+	if err := c.List(ctx, pods, client.InNamespace(task.Namespace),
+		client.MatchingLabels{render.TaskLabel: task.Name}); err != nil || len(pods.Items) == 0 {
+		return ""
+	}
+	for i := range pods.Items {
+		if pods.Items[i].Annotations["batch.kubernetes.io/job-completion-index"] == "0" {
+			return pods.Items[i].Name
+		}
+	}
+	return pods.Items[0].Name
+}
+
+func recomputeBenchmarkAggregates(suite *trainpilotv1alpha1.BenchmarkSuite) {
+	var (
+		hasBaseline bool
+		baseVal     float64
+		baseWorkers int32
+		best        *trainpilotv1alpha1.BenchmarkScaleResult
+		bestVal     float64
+	)
+	for i := range suite.Status.Results {
+		res := &suite.Status.Results[i]
+		if res.Metric == nil {
+			continue
+		}
+		val, ok := benchmark.ParseFloat(res.Metric.Value)
+		if !ok {
+			continue
+		}
+		if !hasBaseline {
+			hasBaseline = true
+			baseVal = val
+			baseWorkers = res.Workers
+			res.ScalingEfficiencyPercent = "100.00"
+		} else {
+			res.ScalingEfficiencyPercent = benchmark.ComputeScalingEfficiency(baseVal, baseWorkers, val, res.Workers)
+		}
+		if best == nil || val > bestVal {
+			bestVal = val
+			copyRes := *res
+			best = &copyRes
+		}
+	}
+	suite.Status.BestMetric = best
+}
+
+func buildStepTrainTask(
+	suite *trainpilotv1alpha1.BenchmarkSuite,
+	workers int32,
+	taskName string,
+) *trainpilotv1alpha1.TrainTask {
+	cmd := suite.Spec.Command
+	if len(cmd) == 0 {
+		cmd = benchmark.DefaultCommand()
+	}
+	labels := map[string]string{BenchmarkSuiteLabel: suite.Name}
+	for k, v := range suite.Labels {
+		if strings.HasPrefix(k, render.WorkspaceLabelPrefix) || strings.HasPrefix(k, render.KueuePrefix) {
+			labels[k] = v
+		}
+	}
+	var annotations map[string]string
+	for k, v := range suite.Annotations {
+		if strings.HasPrefix(k, render.KueuePrefix) {
+			if annotations == nil {
+				annotations = map[string]string{}
+			}
+			annotations[k] = v
+		}
+	}
+	return &trainpilotv1alpha1.TrainTask{
+		Name:        taskName,
+		Namespace:   suite.Namespace,
+		Labels:      labels,
+		Annotations: annotations,
+		Spec: trainpilotv1alpha1.TrainTaskSpec{
+			Image:         suite.Spec.Image,
+			Command:       slices.Clone(cmd),
+			Workers:       workers,
+			Resources:     suite.Spec.Resources,
+			GPUType:       suite.Spec.GPUType,
+			InstanceType:  suite.Spec.InstanceType,
+			RDMA:          suite.Spec.RDMA,
+			QueueName:     suite.Spec.QueueName,
+			SharedStorage: slices.Clone(suite.Spec.SharedStorage),
+			Env:           slices.Clone(suite.Spec.Env),
+		},
+	}
+}
+
+func sortedUniqueCounts(in []int32) []int32 {
+	out := slices.Clone(in)
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+func (r *BenchmarkSuiteReconciler) updateSuiteStatus(
+	ctx context.Context,
+	orig *trainpilotv1alpha1.BenchmarkSuiteStatus,
+	suite *trainpilotv1alpha1.BenchmarkSuite,
+) error {
+	if equalSuiteStatus(orig, &suite.Status) {
+		return nil
+	}
+	return r.Status().Update(ctx, suite)
+}
+
+func equalSuiteStatus(a, b *trainpilotv1alpha1.BenchmarkSuiteStatus) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Phase == b.Phase &&
+		a.CurrentWorkers == b.CurrentWorkers &&
+		a.ObservedGeneration == b.ObservedGeneration &&
+		len(a.Results) == len(b.Results) &&
+		len(a.Conditions) == len(b.Conditions) &&
+		maps.Equal(map[bool]string{true: fmtBest(a.BestMetric)}, map[bool]string{true: fmtBest(b.BestMetric)})
+}
+
+func fmtBest(r *trainpilotv1alpha1.BenchmarkScaleResult) string {
+	if r == nil || r.Metric == nil {
+		return ""
+	}
+	return r.TaskName + ":" + r.Metric.Value
+}
+
+// SetupWithManager registers the BenchmarkSuite controller.
+func (r *BenchmarkSuiteReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	return ctrl.NewControllerManagedBy(mgr).
+		For(&trainpilotv1alpha1.BenchmarkSuite{}).
+		Owns(&trainpilotv1alpha1.TrainTask{}).
+		Named("benchmarksuite").
+		Complete(r)
+}

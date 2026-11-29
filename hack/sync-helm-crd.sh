@@ -1,19 +1,30 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-src="config/crd/bases/trainpilot.wutz.dev_traintasks.yaml"
 dst="charts/trainpilot/templates/crd.yaml"
-
-ver="$(sed -n 's/^    controller-gen\.kubebuilder\.io\/version: //p' "$src" | head -n1)"
-ver="${ver:-v0.22.0}"
+crds=(
+  "config/crd/bases/trainpilot.wutz.dev_traintasks.yaml:traintasks.trainpilot.wutz.dev"
+  "config/crd/bases/trainpilot.wutz.dev_traintaskgroups.yaml:traintaskgroups.trainpilot.wutz.dev"
+  "config/crd/bases/trainpilot.wutz.dev_benchmarksuites.yaml:benchmarksuites.trainpilot.wutz.dev"
+)
 
 {
-  cat <<EOF
-{{- if .Values.crds.install }}
+  echo '{{- if .Values.crds.install }}'
+  first=1
+  for entry in "${crds[@]}"; do
+    src="${entry%%:*}"
+    crd_name="${entry##*:}"
+    if [ "$first" -eq 0 ]; then
+      echo '---'
+    fi
+    first=0
+    ver="$(sed -n 's/^    controller-gen\.kubebuilder\.io\/version: //p' "$src" | head -n1)"
+    ver="${ver:-v0.22.0}"
+    cat <<EOF
 apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
-  name: traintasks.trainpilot.wutz.dev
+  name: ${crd_name}
   labels:
     app.kubernetes.io/name: trainpilot
     app.kubernetes.io/part-of: trainpilot
@@ -23,6 +34,7 @@ metadata:
     helm.sh/resource-policy: keep
     {{- end }}
 EOF
-  sed -n '/^spec:/,$p' "$src"
+    sed -n '/^spec:/,$p' "$src"
+  done
   echo '{{- end }}'
 } > "$dst"

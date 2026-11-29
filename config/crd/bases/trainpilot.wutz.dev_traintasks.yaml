@@ -369,6 +369,12 @@ spec:
                   type: object
                   x-kubernetes-map-type: atomic
                 type: array
+              instanceType:
+                description: |-
+                  InstanceType optionally records or requests a Workspace InstanceType label
+                  (`workspace.wutz.dev/instance-type`) on rendered worker pods.
+                maxLength: 63
+                type: string
               masterPort:
                 description: MasterPort overrides the rendezvous port injected as
                   MASTER_PORT (default 29500).

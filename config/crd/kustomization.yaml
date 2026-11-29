@@ -3,6 +3,8 @@
 # It should be run by config/default
 resources:
 - bases/trainpilot.wutz.dev_traintasks.yaml
+- bases/trainpilot.wutz.dev_traintaskgroups.yaml
+- bases/trainpilot.wutz.dev_benchmarksuites.yaml
 # +kubebuilder:scaffold:crdkustomizeresource
 
 patches:
