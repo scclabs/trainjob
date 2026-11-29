@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package ui serves the read-only TrainPilot dashboard: a table of TrainTasks
+// Package ui serves the read-only TrainJob dashboard: a table of TrainTasks
 // with phase, run/restart counters, worker placement and metered time.
 //
 // It is deliberately read-only. Every action (create, stop, continue, re-run)
@@ -36,7 +36,7 @@ import (
 	"github.com/go-logr/logr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	trainpilotv1alpha1 "github.com/wutz/trainpilot/api/v1alpha1"
+	trainjobv1alpha1 "github.com/scclabs/trainjob/api/v1alpha1"
 )
 
 //go:embed static
@@ -128,7 +128,7 @@ type taskView struct {
 }
 
 func writeTasks(w http.ResponseWriter, r *http.Request, c client.Reader) {
-	var list trainpilotv1alpha1.TrainTaskList
+	var list trainjobv1alpha1.TrainTaskList
 	if err := c.List(r.Context(), &list); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return

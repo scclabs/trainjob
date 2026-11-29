@@ -23,19 +23,19 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
-	trainpilotv1alpha1 "github.com/wutz/trainpilot/api/v1alpha1"
+	trainjobv1alpha1 "github.com/scclabs/trainjob/api/v1alpha1"
 )
 
 const testTaskName = "nccl"
 
-func task(workers, gpus int32) *trainpilotv1alpha1.TrainTask {
-	return &trainpilotv1alpha1.TrainTask{
-		Name: testTaskName, Namespace: "trainpilot",
-		Spec: trainpilotv1alpha1.TrainTaskSpec{
+func task(workers, gpus int32) *trainjobv1alpha1.TrainTask {
+	return &trainjobv1alpha1.TrainTask{
+		Name: testTaskName, Namespace: "trainjob",
+		Spec: trainjobv1alpha1.TrainTaskSpec{
 			Image:   "example/nccl:latest",
 			Command: []string{"echo hello"},
 			Workers: workers,
-			Resources: trainpilotv1alpha1.WorkerResources{
+			Resources: trainjobv1alpha1.WorkerResources{
 				GPUsPerWorker: gpus,
 				CPU:           "16",
 				Memory:        "64Gi",
@@ -211,8 +211,8 @@ func TestWorkerAntiAffinityAndExclusion(t *testing.T) {
 
 func TestStorageMounts(t *testing.T) {
 	tk := task(1, 1)
-	tk.Spec.SharedStorage = []trainpilotv1alpha1.StorageMount{{ClaimName: "data", MountPath: "/data"}}
-	tk.Spec.PublicData = &trainpilotv1alpha1.StorageMount{
+	tk.Spec.SharedStorage = []trainjobv1alpha1.StorageMount{{ClaimName: "data", MountPath: "/data"}}
+	tk.Spec.PublicData = &trainjobv1alpha1.StorageMount{
 		ClaimName: "pub", MountPath: "/public", ReadOnly: true,
 	}
 	pod := WorkerPodSpec(tk, Round{RunID: 1, Round: 1}, Options{})
@@ -399,8 +399,8 @@ func TestWorkspaceLabelsAndInstanceTypePropagation(t *testing.T) {
 	)
 	tk := task(2, 4)
 	tk.Labels = map[string]string{
-		"workspace.wutz.dev/name": wsName,
-		"unrelated.example/key":   "skip",
+		"workspace.scclabs.dev/name": wsName,
+		"unrelated.example/key":      "skip",
 	}
 	tk.Annotations = map[string]string{
 		"kueue.x-k8s.io/workload-priority-class": prioName,
@@ -412,13 +412,13 @@ func TestWorkspaceLabelsAndInstanceTypePropagation(t *testing.T) {
 	round := Round{RunID: 1, Round: 1}
 	rt := TrainingRuntime(tk, round, Options{})
 	podMeta := rt.Spec.Template.Spec.ReplicatedJobs[0].Template.Spec.Template.ObjectMeta
-	if rt.Labels["workspace.wutz.dev/name"] != wsName || rt.Labels[LabelInstanceType] != instType {
+	if rt.Labels["workspace.scclabs.dev/name"] != wsName || rt.Labels[LabelInstanceType] != instType {
 		t.Fatalf("runtime labels missing workspace/instanceType: %+v", rt.Labels)
 	}
 	if _, ok := rt.Labels["unrelated.example/key"]; ok {
 		t.Fatalf("unexpected unrelated label propagated: %+v", rt.Labels)
 	}
-	if podMeta.Labels[LabelInstanceType] != instType || podMeta.Labels["workspace.wutz.dev/name"] != wsName {
+	if podMeta.Labels[LabelInstanceType] != instType || podMeta.Labels["workspace.scclabs.dev/name"] != wsName {
 		t.Fatalf("pod template labels = %+v", podMeta.Labels)
 	}
 	if podMeta.Annotations["kueue.x-k8s.io/workload-priority-class"] != prioName {

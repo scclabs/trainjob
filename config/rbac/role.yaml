@@ -57,7 +57,7 @@ rules:
   - list
   - watch
 - apiGroups:
-  - trainpilot.wutz.dev
+  - trainjob.scclabs.dev
   resources:
   - benchmarksuites
   - traintaskgroups
@@ -71,7 +71,7 @@ rules:
   - update
   - watch
 - apiGroups:
-  - trainpilot.wutz.dev
+  - trainjob.scclabs.dev
   resources:
   - benchmarksuites/finalizers
   - traintaskgroups/finalizers
@@ -79,7 +79,7 @@ rules:
   verbs:
   - update
 - apiGroups:
-  - trainpilot.wutz.dev
+  - trainjob.scclabs.dev
   resources:
   - benchmarksuites/status
   - traintaskgroups/status

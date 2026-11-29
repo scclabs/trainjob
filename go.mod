@@ -1,4 +1,4 @@
-module github.com/wutz/trainpilot
+module github.com/scclabs/trainjob
 
 go 1.27.0
 

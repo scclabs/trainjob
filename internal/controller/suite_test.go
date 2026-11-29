@@ -34,8 +34,8 @@ import (
 
 	trainerv1alpha1 "github.com/kubeflow/trainer/v2/pkg/apis/trainer/v1alpha1"
 
-	trainpilotv1alpha1 "github.com/wutz/trainpilot/api/v1alpha1"
-	"github.com/wutz/trainpilot/internal/render"
+	trainjobv1alpha1 "github.com/scclabs/trainjob/api/v1alpha1"
+	"github.com/scclabs/trainjob/internal/render"
 )
 
 // testScheme covers everything the controller reads and writes.
@@ -43,13 +43,13 @@ func testScheme(t *testing.T) *runtime.Scheme {
 	t.Helper()
 	s := runtime.NewScheme()
 	utilruntime.Must(clientgoscheme.AddToScheme(s))
-	utilruntime.Must(trainpilotv1alpha1.AddToScheme(s))
+	utilruntime.Must(trainjobv1alpha1.AddToScheme(s))
 	utilruntime.Must(trainerv1alpha1.AddToScheme(s))
 	return s
 }
 
 // fixedNow keeps metering math deterministic.
-const testNamespace = "trainpilot"
+const testNamespace = "trainjob"
 
 var fixedNow = time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
 
@@ -58,7 +58,7 @@ func newReconciler(t *testing.T, objs ...client.Object) (*TrainTaskReconciler, c
 	s := testScheme(t)
 	c := fake.NewClientBuilder().
 		WithScheme(s).
-		WithStatusSubresource(&trainpilotv1alpha1.TrainTask{}).
+		WithStatusSubresource(&trainjobv1alpha1.TrainTask{}).
 		WithObjects(objs...).
 		Build()
 	return &TrainTaskReconciler{
@@ -82,9 +82,9 @@ func reconcileOnce(t *testing.T, r *TrainTaskReconciler, name string) ctrl.Resul
 	return res
 }
 
-func getTask(t *testing.T, c client.Client, name string) *trainpilotv1alpha1.TrainTask {
+func getTask(t *testing.T, c client.Client, name string) *trainjobv1alpha1.TrainTask {
 	t.Helper()
-	var task trainpilotv1alpha1.TrainTask
+	var task trainjobv1alpha1.TrainTask
 	if err := c.Get(context.Background(), types.NamespacedName{Namespace: testNamespace, Name: name}, &task); err != nil {
 		t.Fatalf("get task: %v", err)
 	}
@@ -92,26 +92,26 @@ func getTask(t *testing.T, c client.Client, name string) *trainpilotv1alpha1.Tra
 }
 
 // task builds a TrainTask with a run already in progress at round 2.
-func task(name string, workers, gpus int32) *trainpilotv1alpha1.TrainTask {
-	return &trainpilotv1alpha1.TrainTask{
+func task(name string, workers, gpus int32) *trainjobv1alpha1.TrainTask {
+	return &trainjobv1alpha1.TrainTask{
 		Name:              name,
 		Namespace:         testNamespace,
 		UID:               types.UID("uid-" + name),
 		CreationTimestamp: metav1.NewTime(fixedNow.Add(-time.Hour)),
-		Spec: trainpilotv1alpha1.TrainTaskSpec{
+		Spec: trainjobv1alpha1.TrainTaskSpec{
 			Image:          "busybox:latest",
 			Command:        []string{"echo hello"},
 			Workers:        workers,
-			Resources:      trainpilotv1alpha1.WorkerResources{GPUsPerWorker: gpus, CPU: "4", Memory: "8Gi"},
-			FaultTolerance: trainpilotv1alpha1.FaultTolerance{AutoRestart: true, MaxRestarts: 3},
-			DesiredState:   trainpilotv1alpha1.DesiredStateRunning,
+			Resources:      trainjobv1alpha1.WorkerResources{GPUsPerWorker: gpus, CPU: "4", Memory: "8Gi"},
+			FaultTolerance: trainjobv1alpha1.FaultTolerance{AutoRestart: true, MaxRestarts: 3},
+			DesiredState:   trainjobv1alpha1.DesiredStateRunning,
 			RunID:          1,
 		},
-		Status: trainpilotv1alpha1.TrainTaskStatus{
+		Status: trainjobv1alpha1.TrainTaskStatus{
 			RunID:   1,
 			Round:   2,
-			Phase:   trainpilotv1alpha1.PhaseRunning,
-			Workers: []trainpilotv1alpha1.WorkerPod{{Name: name + "-node-0-0", Node: "gn-a"}},
+			Phase:   trainjobv1alpha1.PhaseRunning,
+			Workers: []trainjobv1alpha1.WorkerPod{{Name: name + "-node-0-0", Node: "gn-a"}},
 		},
 	}
 }

@@ -29,7 +29,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
-	trainpilotv1alpha1 "github.com/wutz/trainpilot/api/v1alpha1"
+	trainjobv1alpha1 "github.com/scclabs/trainjob/api/v1alpha1"
 )
 
 const (
@@ -41,11 +41,11 @@ const (
 // TrialSpec describes one child TrainTask emitted by ExpandGroup.
 type TrialSpec struct {
 	Name string
-	Spec trainpilotv1alpha1.TrainTaskSpec
+	Spec trainjobv1alpha1.TrainTaskSpec
 }
 
 // ExpandGroup validates group and returns the ordered deterministic child tasks.
-func ExpandGroup(group *trainpilotv1alpha1.TrainTaskGroup) ([]TrialSpec, error) {
+func ExpandGroup(group *trainjobv1alpha1.TrainTaskGroup) ([]TrialSpec, error) {
 	hasMembers := len(group.Spec.Members) > 0
 	hasSweep := group.Spec.Sweep != nil
 	if hasMembers && hasSweep {
@@ -60,7 +60,7 @@ func ExpandGroup(group *trainpilotv1alpha1.TrainTaskGroup) ([]TrialSpec, error) 
 	return expandSweep(group)
 }
 
-func expandMembers(group *trainpilotv1alpha1.TrainTaskGroup) ([]TrialSpec, error) {
+func expandMembers(group *trainjobv1alpha1.TrainTaskGroup) ([]TrialSpec, error) {
 	if len(group.Spec.Members) > MaxTrials {
 		return nil, fmt.Errorf("spec.members exceeds max %d", MaxTrials)
 	}
@@ -81,7 +81,7 @@ func expandMembers(group *trainpilotv1alpha1.TrainTaskGroup) ([]TrialSpec, error
 	return trials, nil
 }
 
-func expandSweep(group *trainpilotv1alpha1.TrainTaskGroup) ([]TrialSpec, error) {
+func expandSweep(group *trainjobv1alpha1.TrainTaskGroup) ([]TrialSpec, error) {
 	sw := group.Spec.Sweep
 	if len(sw.EnvKeys) == 0 {
 		return nil, fmt.Errorf("sweep.envKeys must not be empty")
@@ -101,7 +101,7 @@ func expandSweep(group *trainpilotv1alpha1.TrainTaskGroup) ([]TrialSpec, error) 
 	}
 
 	combos := cartesianProduct(sw.EnvKeys, sw.Values, MaxTrials*4)
-	if sw.Strategy == trainpilotv1alpha1.SweepStrategyRandom && len(combos) > 1 {
+	if sw.Strategy == trainjobv1alpha1.SweepStrategyRandom && len(combos) > 1 {
 		rng := rand.New(rand.NewPCG(uint64(sw.Seed), 0))
 		rng.Shuffle(len(combos), func(i, j int) {
 			combos[i], combos[j] = combos[j], combos[i]
@@ -148,7 +148,7 @@ func cartesianProduct(keys []string, values map[string][]string, capSize int) []
 	return cur
 }
 
-func mergeTemplate(tmpl, override *trainpilotv1alpha1.TrainTaskSpec) trainpilotv1alpha1.TrainTaskSpec {
+func mergeTemplate(tmpl, override *trainjobv1alpha1.TrainTaskSpec) trainjobv1alpha1.TrainTaskSpec {
 	out := tmpl.DeepCopy()
 	ov := override.DeepCopy()
 	if ov.Description != "" {
@@ -233,7 +233,7 @@ func mergeEnvVars(base, overrides []corev1.EnvVar) []corev1.EnvVar {
 	return out
 }
 
-func validateTrialSpec(spec trainpilotv1alpha1.TrainTaskSpec) error {
+func validateTrialSpec(spec trainjobv1alpha1.TrainTaskSpec) error {
 	if strings.TrimSpace(spec.Image) == "" {
 		return fmt.Errorf("image is required")
 	}

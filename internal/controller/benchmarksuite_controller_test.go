@@ -24,12 +24,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	ctrl "sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	trainpilotv1alpha1 "github.com/wutz/trainpilot/api/v1alpha1"
-	"github.com/wutz/trainpilot/internal/render"
-	"github.com/wutz/trainpilot/pkg/benchmark"
+	trainjobv1alpha1 "github.com/scclabs/trainjob/api/v1alpha1"
+	"github.com/scclabs/trainjob/internal/render"
+	"github.com/scclabs/trainjob/pkg/benchmark"
 )
 
-const suiteImage = "ghcr.io/wutz/nccl-bench:v1"
+const suiteImage = "ghcr.io/scclabs/nccl-bench:v1"
 
 func newSuiteReconciler(
 	t *testing.T,
@@ -40,7 +40,7 @@ func newSuiteReconciler(
 	s := testScheme(t)
 	c := fake.NewClientBuilder().
 		WithScheme(s).
-		WithStatusSubresource(&trainpilotv1alpha1.BenchmarkSuite{}, &trainpilotv1alpha1.TrainTask{}).
+		WithStatusSubresource(&trainjobv1alpha1.BenchmarkSuite{}, &trainjobv1alpha1.TrainTask{}).
 		WithObjects(objs...).
 		Build()
 	r := &BenchmarkSuiteReconciler{
@@ -58,11 +58,11 @@ func TestBenchmarkSuiteLadderAndScalingEfficiency(t *testing.T) {
 		suiteName    = "nccl-ladder"
 		instanceType = "gpu.h100.8x"
 	)
-	suite := &trainpilotv1alpha1.BenchmarkSuite{
+	suite := &trainjobv1alpha1.BenchmarkSuite{
 		Name:      suiteName,
 		Namespace: testNamespace,
-		Labels:    map[string]string{"workspace.wutz.dev/name": "ws-bench"},
-		Spec: trainpilotv1alpha1.BenchmarkSuiteSpec{
+		Labels:    map[string]string{"workspace.scclabs.dev/name": "ws-bench"},
+		Spec: trainjobv1alpha1.BenchmarkSuiteSpec{
 			Image:        suiteImage,
 			WorkerCounts: []int32{4, 1},
 			InstanceType: instanceType,
@@ -91,8 +91,8 @@ func TestBenchmarkSuiteLadderAndScalingEfficiency(t *testing.T) {
 		t.Fatalf("step 1 task unexpected: %+v", t1.Spec)
 	}
 	t1.Labels[render.TaskLabel] = step1
-	t1.Status.Phase = trainpilotv1alpha1.PhaseSucceeded
-	t1.Status.Workers = []trainpilotv1alpha1.WorkerPod{{Name: pod1.Name, WorkerIndex: 0}}
+	t1.Status.Phase = trainjobv1alpha1.PhaseSucceeded
+	t1.Status.Workers = []trainjobv1alpha1.WorkerPod{{Name: pod1.Name, WorkerIndex: 0}}
 	if err := c.Status().Update(ctx, t1); err != nil {
 		t.Fatalf("update step 1 status: %v", err)
 	}
@@ -106,8 +106,8 @@ func TestBenchmarkSuiteLadderAndScalingEfficiency(t *testing.T) {
 	}
 
 	t4 := getTask(t, c, step4)
-	t4.Status.Phase = trainpilotv1alpha1.PhaseSucceeded
-	t4.Status.Workers = []trainpilotv1alpha1.WorkerPod{{Name: pod4.Name, WorkerIndex: 0}}
+	t4.Status.Phase = trainjobv1alpha1.PhaseSucceeded
+	t4.Status.Workers = []trainjobv1alpha1.WorkerPod{{Name: pod4.Name, WorkerIndex: 0}}
 	if err := c.Status().Update(ctx, t4); err != nil {
 		t.Fatalf("update step 4 status: %v", err)
 	}
@@ -115,11 +115,11 @@ func TestBenchmarkSuiteLadderAndScalingEfficiency(t *testing.T) {
 		t.Fatalf("reconcile step 4 done: %v", err)
 	}
 
-	var finalSuite trainpilotv1alpha1.BenchmarkSuite
+	var finalSuite trainjobv1alpha1.BenchmarkSuite
 	if err := c.Get(ctx, req.NamespacedName, &finalSuite); err != nil {
 		t.Fatalf("get suite: %v", err)
 	}
-	if finalSuite.Status.Phase != trainpilotv1alpha1.BenchmarkPhaseSucceeded {
+	if finalSuite.Status.Phase != trainjobv1alpha1.BenchmarkPhaseSucceeded {
 		t.Fatalf("phase = %q, want Succeeded", finalSuite.Status.Phase)
 	}
 	if len(finalSuite.Status.Results) != 2 {

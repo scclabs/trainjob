@@ -62,13 +62,13 @@ fmt: ## Run go fmt against code.
 example-multi-node: ## Regenerate examples/nccl-multi-node.yaml from the embedded CUDA source.
 	./hack/gen-multi-node-example.sh
 
-CHART_DIR ?= charts/trainpilot
+CHART_DIR ?= charts/trainjob
 CHART_VERSION ?= 0.1.0
 
 .PHONY: helm-lint
 helm-lint: ## Lint and render the Helm chart.
 	helm lint $(CHART_DIR)
-	helm template trainpilot $(CHART_DIR) --namespace trainpilot-system >/dev/null
+	helm template trainjob $(CHART_DIR) --namespace trainjob-system >/dev/null
 
 .PHONY: helm-package
 helm-package: helm-lint ## Package the chart into dist/.
@@ -76,8 +76,8 @@ helm-package: helm-lint ## Package the chart into dist/.
 	helm package $(CHART_DIR) --version $(CHART_VERSION) --app-version $(VERSION) --destination dist
 
 .PHONY: helm-push
-helm-push: helm-package ## Push the packaged chart to GHCR (oci://ghcr.io/wutz/trainpilot/charts).
-	helm push dist/trainpilot-$(CHART_VERSION).tgz oci://ghcr.io/wutz/trainpilot/charts
+helm-push: helm-package ## Push the packaged chart to GHCR (oci://ghcr.io/scclabs/charts).
+	helm push dist/trainjob-$(CHART_VERSION).tgz oci://ghcr.io/scclabs/charts
 
 .PHONY: vet
 vet: ## Run go vet against code.
@@ -135,10 +135,10 @@ PLATFORMS ?= linux/arm64,linux/amd64,linux/s390x,linux/ppc64le
 docker-buildx: ## Build and push docker image for the manager for cross-platform support
 	# copy existing Dockerfile and insert --platform=${BUILDPLATFORM} into Dockerfile.cross, and preserve the original Dockerfile
 	sed -e '1 s/\(^FROM\)/FROM --platform=\$$\{BUILDPLATFORM\}/; t' -e ' 1,// s//FROM --platform=\$$\{BUILDPLATFORM\}/' Dockerfile > Dockerfile.cross
-	- $(CONTAINER_TOOL) buildx create --name trainpilot-builder
-	$(CONTAINER_TOOL) buildx use trainpilot-builder
+	- $(CONTAINER_TOOL) buildx create --name trainjob-builder
+	$(CONTAINER_TOOL) buildx use trainjob-builder
 	- $(CONTAINER_TOOL) buildx build --push --platform=$(PLATFORMS) $(if $(BASE_IMAGE),--build-arg BASE_IMAGE=$(BASE_IMAGE)) --tag ${IMG} -f Dockerfile.cross .
-	- $(CONTAINER_TOOL) buildx rm trainpilot-builder
+	- $(CONTAINER_TOOL) buildx rm trainjob-builder
 	rm Dockerfile.cross
 
 .PHONY: build-installer

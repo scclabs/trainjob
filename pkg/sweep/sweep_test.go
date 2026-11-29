@@ -21,7 +21,7 @@ import (
 	"strings"
 	"testing"
 
-	trainpilotv1alpha1 "github.com/wutz/trainpilot/api/v1alpha1"
+	trainjobv1alpha1 "github.com/scclabs/trainjob/api/v1alpha1"
 )
 
 const (
@@ -31,18 +31,18 @@ const (
 
 func TestExpandGridSweepAndTemplateEnv(t *testing.T) {
 	maxTrials := int32(4)
-	grp := &trainpilotv1alpha1.TrainTaskGroup{
+	grp := &trainjobv1alpha1.TrainTaskGroup{
 		Name:      "lr-sweep",
 		Namespace: "team-a",
-		Spec: trainpilotv1alpha1.TrainTaskGroupSpec{
-			Template: trainpilotv1alpha1.TrainTaskSpec{
+		Spec: trainjobv1alpha1.TrainTaskGroupSpec{
+			Template: trainjobv1alpha1.TrainTaskSpec{
 				Image:        testImage,
 				Command:      []string{"python train.py"},
 				Workers:      2,
 				InstanceType: "gpu.h100.8x",
 			},
-			Sweep: &trainpilotv1alpha1.TrainSweepSpec{
-				Strategy: trainpilotv1alpha1.SweepStrategyGrid,
+			Sweep: &trainjobv1alpha1.TrainSweepSpec{
+				Strategy: trainjobv1alpha1.SweepStrategyGrid,
 				EnvKeys:  []string{"LR", "BS"},
 				Values: map[string][]string{
 					"LR": {lrLow, "3e-4", "1e-3"},
@@ -73,16 +73,16 @@ func TestExpandGridSweepAndTemplateEnv(t *testing.T) {
 
 func TestExpandRandomSweepDeterministic(t *testing.T) {
 	maxTrials := int32(3)
-	mk := func(seed int64) *trainpilotv1alpha1.TrainTaskGroup {
-		return &trainpilotv1alpha1.TrainTaskGroup{
+	mk := func(seed int64) *trainjobv1alpha1.TrainTaskGroup {
+		return &trainjobv1alpha1.TrainTaskGroup{
 			Name: "rand-grp",
-			Spec: trainpilotv1alpha1.TrainTaskGroupSpec{
-				Template: trainpilotv1alpha1.TrainTaskSpec{
+			Spec: trainjobv1alpha1.TrainTaskGroupSpec{
+				Template: trainjobv1alpha1.TrainTaskSpec{
 					Image:   testImage,
 					Command: []string{"echo run"},
 				},
-				Sweep: &trainpilotv1alpha1.TrainSweepSpec{
-					Strategy:  trainpilotv1alpha1.SweepStrategyRandom,
+				Sweep: &trainjobv1alpha1.TrainSweepSpec{
+					Strategy:  trainjobv1alpha1.SweepStrategyRandom,
 					EnvKeys:   []string{"LR", "WD"},
 					Values:    map[string][]string{"LR": {lrLow, "5e-4", "1e-3"}, "WD": {"0.0", "0.01", "0.1"}},
 					MaxTrials: &maxTrials,
@@ -108,17 +108,17 @@ func TestExpandRandomSweepDeterministic(t *testing.T) {
 
 func TestExpandMembersAndLongNames(t *testing.T) {
 	longGroup := strings.Repeat("group-", 12)
-	grp := &trainpilotv1alpha1.TrainTaskGroup{
+	grp := &trainjobv1alpha1.TrainTaskGroup{
 		Name: longGroup,
-		Spec: trainpilotv1alpha1.TrainTaskGroupSpec{
-			Template: trainpilotv1alpha1.TrainTaskSpec{
+		Spec: trainjobv1alpha1.TrainTaskGroupSpec{
+			Template: trainjobv1alpha1.TrainTaskSpec{
 				Image:   testImage,
 				Command: []string{"echo member"},
 				Workers: 1,
 			},
-			Members: []trainpilotv1alpha1.TrainTaskGroupMember{
-				{Name: "stage-alpha", Spec: trainpilotv1alpha1.TrainTaskSpec{Workers: 2}},
-				{Name: "stage-beta", Spec: trainpilotv1alpha1.TrainTaskSpec{QueueName: "fast"}},
+			Members: []trainjobv1alpha1.TrainTaskGroupMember{
+				{Name: "stage-alpha", Spec: trainjobv1alpha1.TrainTaskSpec{Workers: 2}},
+				{Name: "stage-beta", Spec: trainjobv1alpha1.TrainTaskSpec{QueueName: "fast"}},
 			},
 		},
 	}

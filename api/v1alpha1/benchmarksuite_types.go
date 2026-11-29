@@ -73,7 +73,7 @@ type BenchmarkSuiteSpec struct {
 	// GPUType pins workers to nodes exposing this GPU type label value.
 	GPUType string `json:"gpuType,omitempty"`
 
-	// InstanceType sets workspace.wutz.dev/instance-type on child TrainTasks.
+	// InstanceType sets workspace.scclabs.dev/instance-type on child TrainTasks.
 	// +optional
 	// +kubebuilder:validation:MaxLength=63
 	InstanceType string `json:"instanceType,omitempty"`

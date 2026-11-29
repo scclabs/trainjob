@@ -23,15 +23,15 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
-	trainpilotv1alpha1 "github.com/wutz/trainpilot/api/v1alpha1"
+	trainjobv1alpha1 "github.com/scclabs/trainjob/api/v1alpha1"
 )
 
 const testMount = "/data"
 
-func mkTask() *trainpilotv1alpha1.TrainTask {
-	return &trainpilotv1alpha1.TrainTask{
+func mkTask() *trainjobv1alpha1.TrainTask {
+	return &trainjobv1alpha1.TrainTask{
 		Name: "t", Namespace: "n",
-		Spec: trainpilotv1alpha1.TrainTaskSpec{
+		Spec: trainjobv1alpha1.TrainTaskSpec{
 			Image:   "busybox:1.36",
 			Command: []string{"echo hi"},
 			Workers: 1,
@@ -106,7 +106,7 @@ func TestCreateRejectsMountPathProblems(t *testing.T) {
 	}
 	for name, p := range cases {
 		task := mkTask()
-		task.Spec.SharedStorage = []trainpilotv1alpha1.StorageMount{{ClaimName: "pvc", MountPath: p}}
+		task.Spec.SharedStorage = []trainjobv1alpha1.StorageMount{{ClaimName: "pvc", MountPath: p}}
 		if _, err := w.ValidateCreate(context.Background(), task); err == nil {
 			t.Fatalf("%s mount path %q must be rejected", name, p)
 		}
@@ -116,7 +116,7 @@ func TestCreateRejectsMountPathProblems(t *testing.T) {
 func TestCreateRejectsOverlappingMounts(t *testing.T) {
 	w := &TrainTaskWebhook{}
 	task := mkTask()
-	task.Spec.SharedStorage = []trainpilotv1alpha1.StorageMount{
+	task.Spec.SharedStorage = []trainjobv1alpha1.StorageMount{
 		{ClaimName: "a", MountPath: testMount},
 		{ClaimName: "b", MountPath: "/data/nested"},
 	}
@@ -126,15 +126,15 @@ func TestCreateRejectsOverlappingMounts(t *testing.T) {
 
 	// Public data must not overlap a shared mount either.
 	task = mkTask()
-	task.Spec.SharedStorage = []trainpilotv1alpha1.StorageMount{{ClaimName: "a", MountPath: testMount}}
-	task.Spec.PublicData = &trainpilotv1alpha1.StorageMount{ClaimName: "p", MountPath: "/data/public"}
+	task.Spec.SharedStorage = []trainjobv1alpha1.StorageMount{{ClaimName: "a", MountPath: testMount}}
+	task.Spec.PublicData = &trainjobv1alpha1.StorageMount{ClaimName: "p", MountPath: "/data/public"}
 	if _, err := w.ValidateCreate(context.Background(), task); err == nil {
 		t.Fatal("public data overlapping shared storage must be rejected")
 	}
 
 	// Sibling paths are fine.
 	task = mkTask()
-	task.Spec.SharedStorage = []trainpilotv1alpha1.StorageMount{
+	task.Spec.SharedStorage = []trainjobv1alpha1.StorageMount{
 		{ClaimName: "a", MountPath: testMount},
 		{ClaimName: "b", MountPath: "/data2"},
 	}
@@ -184,7 +184,7 @@ func TestUpdateAllowsStopAndContinue(t *testing.T) {
 	w := &TrainTaskWebhook{}
 	oldTask := mkTask()
 	newTask := mkTask()
-	newTask.Spec.DesiredState = trainpilotv1alpha1.DesiredStateStopped
+	newTask.Spec.DesiredState = trainjobv1alpha1.DesiredStateStopped
 	if _, err := w.ValidateUpdate(context.Background(), oldTask, newTask); err != nil {
 		t.Fatalf("stop rejected: %v", err)
 	}
@@ -218,7 +218,7 @@ func TestCreateRejectsDevShmOverlap(t *testing.T) {
 	w := &TrainTaskWebhook{}
 	for _, p := range []string{"/dev/shm", "/dev/shm/cache", "/dev"} {
 		tk := mkTask()
-		tk.Spec.SharedStorage = []trainpilotv1alpha1.StorageMount{{ClaimName: "pvc", MountPath: p}}
+		tk.Spec.SharedStorage = []trainjobv1alpha1.StorageMount{{ClaimName: "pvc", MountPath: p}}
 		if _, err := w.ValidateCreate(context.Background(), tk); err == nil {
 			t.Fatalf("mount %q overlapping /dev/shm must be rejected", p)
 		}
@@ -255,14 +255,14 @@ func TestUpdateFreezesStructuralFieldsWithinARun(t *testing.T) {
 	w := &TrainTaskWebhook{}
 	oldTask := mkTask()
 
-	mutators := map[string]func(*trainpilotv1alpha1.TrainTask){
-		"workers":    func(tk *trainpilotv1alpha1.TrainTask) { tk.Spec.Workers = 4 },
-		"resources":  func(tk *trainpilotv1alpha1.TrainTask) { tk.Spec.Resources.GPUsPerWorker = 2 },
-		"gpuType":    func(tk *trainpilotv1alpha1.TrainTask) { tk.Spec.GPUType = "H100" },
-		"queueName":  func(tk *trainpilotv1alpha1.TrainTask) { tk.Spec.QueueName = "gpu" },
-		"workingDir": func(tk *trainpilotv1alpha1.TrainTask) { tk.Spec.WorkingDir = "/app" },
-		"rdma":       func(tk *trainpilotv1alpha1.TrainTask) { tk.Spec.RDMA = new(true) },
-		"env": func(tk *trainpilotv1alpha1.TrainTask) {
+	mutators := map[string]func(*trainjobv1alpha1.TrainTask){
+		"workers":    func(tk *trainjobv1alpha1.TrainTask) { tk.Spec.Workers = 4 },
+		"resources":  func(tk *trainjobv1alpha1.TrainTask) { tk.Spec.Resources.GPUsPerWorker = 2 },
+		"gpuType":    func(tk *trainjobv1alpha1.TrainTask) { tk.Spec.GPUType = "H100" },
+		"queueName":  func(tk *trainjobv1alpha1.TrainTask) { tk.Spec.QueueName = "gpu" },
+		"workingDir": func(tk *trainjobv1alpha1.TrainTask) { tk.Spec.WorkingDir = "/app" },
+		"rdma":       func(tk *trainjobv1alpha1.TrainTask) { tk.Spec.RDMA = new(true) },
+		"env": func(tk *trainjobv1alpha1.TrainTask) {
 			tk.Spec.Env = []corev1.EnvVar{{Name: "FOO", Value: "bar"}}
 		},
 	}

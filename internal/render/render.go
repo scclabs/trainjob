@@ -36,7 +36,7 @@ import (
 
 	trainerv1alpha1 "github.com/kubeflow/trainer/v2/pkg/apis/trainer/v1alpha1"
 
-	trainpilotv1alpha1 "github.com/wutz/trainpilot/api/v1alpha1"
+	trainjobv1alpha1 "github.com/scclabs/trainjob/api/v1alpha1"
 )
 
 const (
@@ -71,19 +71,19 @@ const (
 	InstanceLabel = "app.kubernetes.io/instance"
 
 	// TaskLabel identifies the owning TrainTask.
-	TaskLabel = "trainpilot.wutz.dev/task"
+	TaskLabel = "trainjob.scclabs.dev/task"
 
 	// RunIDLabel identifies the RunID of a round.
-	RunIDLabel = "trainpilot.wutz.dev/run-id"
+	RunIDLabel = "trainjob.scclabs.dev/run-id"
 
 	// RoundLabel identifies the Round index within a run.
-	RoundLabel = "trainpilot.wutz.dev/round"
+	RoundLabel = "trainjob.scclabs.dev/round"
 
-	// ManagedByLabel identifies objects created by the TrainPilot controller.
-	ManagedByLabel = "trainpilot.wutz.dev/managed-by"
+	// ManagedByLabel identifies objects created by the TrainJob controller.
+	ManagedByLabel = "trainjob.scclabs.dev/managed-by"
 
 	// ManagedByValue is the label value on controller-managed objects.
-	ManagedByValue = "trainpilot-controller"
+	ManagedByValue = "trainjob-controller"
 
 	// QueueNameLabel is the label Kueue reads to place a workload in a LocalQueue.
 	QueueNameLabel = "kueue.x-k8s.io/queue-name"
@@ -93,9 +93,9 @@ const (
 	NoQueue = "none"
 
 	// LabelInstanceType stamps the selected Workspace InstanceType onto worker pods.
-	LabelInstanceType = "workspace.wutz.dev/instance-type"
+	LabelInstanceType = "workspace.scclabs.dev/instance-type"
 	// WorkspaceLabelPrefix matches Workspace coordination labels propagated to TrainingRuntime/TrainJob.
-	WorkspaceLabelPrefix = "workspace.wutz.dev/"
+	WorkspaceLabelPrefix = "workspace.scclabs.dev/"
 	// KueuePrefix matches Kueue labels and annotations propagated to child objects.
 	KueuePrefix = "kueue.x-k8s.io/"
 )
@@ -123,7 +123,7 @@ type Options struct {
 
 // QueueName returns the Kueue LocalQueue a task is queued through, or "" when
 // queueing is disabled for it. The task's own spec wins over the default.
-func QueueName(task *trainpilotv1alpha1.TrainTask, opts Options) string {
+func QueueName(task *trainjobv1alpha1.TrainTask, opts Options) string {
 	name := task.Spec.QueueName
 	if name == "" {
 		name = opts.DefaultQueueName
@@ -174,7 +174,7 @@ func MasterAddr(trainJobName string) string {
 }
 
 // MasterPort returns the effective rendezvous port for a task.
-func MasterPort(spec *trainpilotv1alpha1.TrainTaskSpec, opts Options) string {
+func MasterPort(spec *trainjobv1alpha1.TrainTaskSpec, opts Options) string {
 	if spec.MasterPort != nil && *spec.MasterPort > 0 {
 		return strconv.Itoa(int(*spec.MasterPort))
 	}
@@ -187,7 +187,7 @@ func MasterPort(spec *trainpilotv1alpha1.TrainTaskSpec, opts Options) string {
 // RDMAEnabled reports whether the task gets host networking and an RDMA device.
 // Unless overridden by spec.rdma, multi-node tasks with >= 8 GPUs per worker
 // enable RDMA automatically.
-func RDMAEnabled(spec *trainpilotv1alpha1.TrainTaskSpec) bool {
+func RDMAEnabled(spec *trainjobv1alpha1.TrainTaskSpec) bool {
 	if spec.RDMA != nil {
 		return *spec.RDMA
 	}
@@ -197,7 +197,7 @@ func RDMAEnabled(spec *trainpilotv1alpha1.TrainTaskSpec) bool {
 // ObjectLabels are applied to every object the operator creates for a task.
 func ObjectLabels(taskName string, r Round) map[string]string {
 	return map[string]string{
-		"app.kubernetes.io/name":      "trainpilot",
+		"app.kubernetes.io/name":      "trainjob",
 		"app.kubernetes.io/component": "training",
 		InstanceLabel:                 taskName,
 		TaskLabel:                     taskName,
@@ -208,7 +208,7 @@ func ObjectLabels(taskName string, r Round) map[string]string {
 }
 
 // TrainingRuntime renders the per-round runtime that fully describes the workers.
-func TrainingRuntime(task *trainpilotv1alpha1.TrainTask, r Round, opts Options) *trainerv1alpha1.TrainingRuntime {
+func TrainingRuntime(task *trainjobv1alpha1.TrainTask, r Round, opts Options) *trainerv1alpha1.TrainingRuntime {
 	name := Names(task.Name, r)
 
 	runtimeLabels := propagatedLabels(task, ObjectLabels(task.Name, r))
@@ -268,7 +268,7 @@ func TrainingRuntime(task *trainpilotv1alpha1.TrainTask, r Round, opts Options) 
 
 // WorkerPodSpec builds the pod template: resources, /dev/shm, storage mounts,
 // RDMA, injected env and the anti-affinity / node-exclusion rules.
-func WorkerPodSpec(task *trainpilotv1alpha1.TrainTask, r Round, opts Options) corev1.PodSpec {
+func WorkerPodSpec(task *trainjobv1alpha1.TrainTask, r Round, opts Options) corev1.PodSpec {
 	spec := &task.Spec
 	cpu := parseQuantity(spec.Resources.CPU, "8")
 	memory := parseQuantity(spec.Resources.Memory, "32Gi")
@@ -300,7 +300,7 @@ func WorkerPodSpec(task *trainpilotv1alpha1.TrainTask, r Round, opts Options) co
 	volumes, mounts = appendStorage(volumes, mounts, spec.SharedStorage, "shared")
 	if spec.PublicData != nil {
 		volumes, mounts = appendStorage(volumes, mounts,
-			[]trainpilotv1alpha1.StorageMount{*spec.PublicData}, "public")
+			[]trainjobv1alpha1.StorageMount{*spec.PublicData}, "public")
 	}
 
 	env := platformEnv(task, r, opts)
@@ -369,7 +369,7 @@ func containerCommand(script string) []string {
 
 // platformEnv is the set of variables every worker receives. PET_* is added by
 // Trainer itself and deliberately not duplicated here.
-func platformEnv(task *trainpilotv1alpha1.TrainTask, r Round, opts Options) []corev1.EnvVar {
+func platformEnv(task *trainjobv1alpha1.TrainTask, r Round, opts Options) []corev1.EnvVar {
 	return []corev1.EnvVar{
 		{Name: "TASK_ID", Value: task.Name},
 		{Name: "RUN_ID", Value: strconv.Itoa(int(r.RunID))},
@@ -417,7 +417,7 @@ func sharedMemoryVolume(memory resource.Quantity, ratio float64) corev1.Volume {
 }
 
 func appendStorage(volumes []corev1.Volume, mounts []corev1.VolumeMount,
-	items []trainpilotv1alpha1.StorageMount, prefix string) ([]corev1.Volume, []corev1.VolumeMount) {
+	items []trainjobv1alpha1.StorageMount, prefix string) ([]corev1.Volume, []corev1.VolumeMount) {
 	for i, s := range items {
 		name := fmt.Sprintf("%s-%d", prefix, i)
 		volumes = append(volumes, corev1.Volume{
@@ -464,7 +464,7 @@ func mergeEnv(base, user []corev1.EnvVar) []corev1.EnvVar {
 	return out
 }
 
-func nodeSelector(spec *trainpilotv1alpha1.TrainTaskSpec, opts Options) map[string]string {
+func nodeSelector(spec *trainjobv1alpha1.TrainTaskSpec, opts Options) map[string]string {
 	out := map[string]string{}
 	if spec.GPUType != "" {
 		out[gpuLabel(opts)] = spec.GPUType
@@ -476,7 +476,7 @@ func nodeSelector(spec *trainpilotv1alpha1.TrainTaskSpec, opts Options) map[stri
 	return out
 }
 
-func tolerations(spec *trainpilotv1alpha1.TrainTaskSpec, opts Options) []corev1.Toleration {
+func tolerations(spec *trainjobv1alpha1.TrainTaskSpec, opts Options) []corev1.Toleration {
 	keys := opts.GPUTolerationKeys
 	if len(keys) == 0 {
 		keys = []string{"nvidia.com/gpu"}
@@ -496,7 +496,7 @@ func tolerations(spec *trainpilotv1alpha1.TrainTaskSpec, opts Options) []corev1.
 // off nodes excluded earlier in the same run. Hard anti-affinity is scoped to
 // the current run/round so terminating pods from an older round do not block
 // scheduling onto healthy nodes.
-func affinity(task *trainpilotv1alpha1.TrainTask, r Round) *corev1.Affinity {
+func affinity(task *trainjobv1alpha1.TrainTask, r Round) *corev1.Affinity {
 	a := &corev1.Affinity{}
 	if task.Spec.Workers > 1 {
 		a.PodAntiAffinity = &corev1.PodAntiAffinity{
@@ -535,7 +535,7 @@ func affinity(task *trainpilotv1alpha1.TrainTask, r Round) *corev1.Affinity {
 // TrainJob renders the TrainJob that hands the round to the Trainer controller.
 // The node count comes from the runtime's mlPolicy.numNodes; Trainer keeps the
 // Job's parallelism/completions in sync with it.
-func TrainJob(task *trainpilotv1alpha1.TrainTask, r Round, opts Options) *trainerv1alpha1.TrainJob {
+func TrainJob(task *trainjobv1alpha1.TrainTask, r Round, opts Options) *trainerv1alpha1.TrainJob {
 	name := Names(task.Name, r)
 	numNodes := task.Spec.Workers
 	labels := propagatedLabels(task, ObjectLabels(task.Name, r))
@@ -571,7 +571,7 @@ func TrainJob(task *trainpilotv1alpha1.TrainTask, r Round, opts Options) *traine
 	return tj
 }
 
-func propagatedLabels(task *trainpilotv1alpha1.TrainTask, owned map[string]string) map[string]string {
+func propagatedLabels(task *trainjobv1alpha1.TrainTask, owned map[string]string) map[string]string {
 	out := make(map[string]string, len(owned)+4)
 	if task != nil {
 		for k, v := range task.Labels {
@@ -587,7 +587,7 @@ func propagatedLabels(task *trainpilotv1alpha1.TrainTask, owned map[string]strin
 	return out
 }
 
-func propagatedAnnotations(task *trainpilotv1alpha1.TrainTask) map[string]string {
+func propagatedAnnotations(task *trainjobv1alpha1.TrainTask) map[string]string {
 	if task == nil || len(task.Annotations) == 0 {
 		return nil
 	}

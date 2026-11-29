@@ -28,12 +28,12 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	trainpilotv1alpha1 "github.com/wutz/trainpilot/api/v1alpha1"
+	trainjobv1alpha1 "github.com/scclabs/trainjob/api/v1alpha1"
 )
 
 func TestHealthzAndIndex(t *testing.T) {
 	s := runtime.NewScheme()
-	_ = trainpilotv1alpha1.AddToScheme(s)
+	_ = trainjobv1alpha1.AddToScheme(s)
 	h := Handler(fake.NewClientBuilder().WithScheme(s).Build())
 
 	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
@@ -46,51 +46,51 @@ func TestHealthzAndIndex(t *testing.T) {
 	req = httptest.NewRequest(http.MethodGet, "/", nil)
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "TrainPilot") {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "TrainJob") {
 		t.Fatalf("/ unexpected response: %d", rec.Code)
 	}
 }
 
 func TestAPITasks(t *testing.T) {
 	s := runtime.NewScheme()
-	_ = trainpilotv1alpha1.AddToScheme(s)
+	_ = trainjobv1alpha1.AddToScheme(s)
 
-	t1 := &trainpilotv1alpha1.TrainTask{
+	t1 := &trainjobv1alpha1.TrainTask{
 		Name:              "older-job",
 		Namespace:         "ns-a",
 		CreationTimestamp: metav1.NewTime(time.Date(2026, 4, 1, 10, 0, 0, 0, time.UTC)),
-		Spec: trainpilotv1alpha1.TrainTaskSpec{
+		Spec: trainjobv1alpha1.TrainTaskSpec{
 			Image:     "pytorch:2.5",
 			Command:   []string{"python train.py"},
 			Workers:   2,
 			QueueName: "gpu",
-			Resources: trainpilotv1alpha1.WorkerResources{GPUsPerWorker: 8},
+			Resources: trainjobv1alpha1.WorkerResources{GPUsPerWorker: 8},
 			RunID:     1,
 		},
-		Status: trainpilotv1alpha1.TrainTaskStatus{
-			Phase:             trainpilotv1alpha1.PhaseRunning,
+		Status: trainjobv1alpha1.TrainTaskStatus{
+			Phase:             trainjobv1alpha1.PhaseRunning,
 			Round:             1,
 			MeteredSeconds:    120,
 			MeteredGPUSeconds: 1920,
-			Workers: []trainpilotv1alpha1.WorkerPod{
+			Workers: []trainjobv1alpha1.WorkerPod{
 				{Name: "p0", Node: "n0", Phase: "Running", Ready: true},
 				{Name: "p1", Node: "n1", Phase: "Running", Ready: false},
 			},
 		},
 	}
-	t2 := &trainpilotv1alpha1.TrainTask{
+	t2 := &trainjobv1alpha1.TrainTask{
 		Name:              "newer-job",
 		Namespace:         "ns-b",
 		CreationTimestamp: metav1.NewTime(time.Date(2026, 4, 1, 11, 0, 0, 0, time.UTC)),
-		Spec: trainpilotv1alpha1.TrainTaskSpec{
+		Spec: trainjobv1alpha1.TrainTaskSpec{
 			Image:   "busybox:1.36",
 			Command: []string{"echo hi"},
 			Workers: 1,
 			RunID:   1,
 		},
-		Status: trainpilotv1alpha1.TrainTaskStatus{
-			Phase:         trainpilotv1alpha1.PhaseFailed,
-			Reason:        trainpilotv1alpha1.ReasonExitCode,
+		Status: trainjobv1alpha1.TrainTaskStatus{
+			Phase:         trainjobv1alpha1.PhaseFailed,
+			Reason:        trainjobv1alpha1.ReasonExitCode,
 			ExcludedNodes: []string{"bad-node"},
 		},
 	}
@@ -116,7 +116,7 @@ func TestAPITasks(t *testing.T) {
 		t.Fatalf("got %d tasks, want 2", len(resp.Tasks))
 	}
 	// Sorted newest first.
-	if resp.Tasks[0].Name != "newer-job" || resp.Tasks[0].Reason != trainpilotv1alpha1.ReasonExitCode {
+	if resp.Tasks[0].Name != "newer-job" || resp.Tasks[0].Reason != trainjobv1alpha1.ReasonExitCode {
 		t.Fatalf("first task mismatch: %+v", resp.Tasks[0])
 	}
 	if resp.Tasks[1].Name != "older-job" ||

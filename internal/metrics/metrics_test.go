@@ -24,33 +24,33 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	trainpilotv1alpha1 "github.com/wutz/trainpilot/api/v1alpha1"
+	trainjobv1alpha1 "github.com/scclabs/trainjob/api/v1alpha1"
 )
 
 func TestTaskCollectorEmitsExpectedGauges(t *testing.T) {
 	s := runtime.NewScheme()
-	_ = trainpilotv1alpha1.AddToScheme(s)
+	_ = trainjobv1alpha1.AddToScheme(s)
 
-	running := &trainpilotv1alpha1.TrainTask{
+	running := &trainjobv1alpha1.TrainTask{
 		Name: "run-1", Namespace: "ns-a",
-		Spec: trainpilotv1alpha1.TrainTaskSpec{
+		Spec: trainjobv1alpha1.TrainTaskSpec{
 			Workers:   2,
-			Resources: trainpilotv1alpha1.WorkerResources{GPUsPerWorker: 8},
+			Resources: trainjobv1alpha1.WorkerResources{GPUsPerWorker: 8},
 			RunID:     1,
 		},
-		Status: trainpilotv1alpha1.TrainTaskStatus{
-			Phase:             trainpilotv1alpha1.PhaseRunning,
+		Status: trainjobv1alpha1.TrainTaskStatus{
+			Phase:             trainjobv1alpha1.PhaseRunning,
 			RunID:             1,
 			ExcludedNodes:     []string{"bad-1"},
 			MeteredSeconds:    60,
 			MeteredGPUSeconds: 960,
 		},
 	}
-	failed := &trainpilotv1alpha1.TrainTask{
+	failed := &trainjobv1alpha1.TrainTask{
 		Name: "fail-1", Namespace: "ns-a",
-		Spec: trainpilotv1alpha1.TrainTaskSpec{Workers: 1, RunID: 1},
-		Status: trainpilotv1alpha1.TrainTaskStatus{
-			Phase:         trainpilotv1alpha1.PhaseFailed,
+		Spec: trainjobv1alpha1.TrainTaskSpec{Workers: 1, RunID: 1},
+		Status: trainjobv1alpha1.TrainTaskStatus{
+			Phase:         trainjobv1alpha1.PhaseFailed,
 			RunID:         1,
 			ExcludedNodes: []string{"bad-2"},
 		},
@@ -79,16 +79,16 @@ func TestTaskCollectorEmitsExpectedGauges(t *testing.T) {
 		}
 	}
 
-	if got["trainpilot_active_gpus"] != 16 {
-		t.Fatalf("active_gpus = %v, want 16", got["trainpilot_active_gpus"])
+	if got["trainjob_active_gpus"] != 16 {
+		t.Fatalf("active_gpus = %v, want 16", got["trainjob_active_gpus"])
 	}
-	if got["trainpilot_excluded_nodes"] != 1 {
-		t.Fatalf("excluded_nodes = %v, want 1 (only non-terminal)", got["trainpilot_excluded_nodes"])
+	if got["trainjob_excluded_nodes"] != 1 {
+		t.Fatalf("excluded_nodes = %v, want 1 (only non-terminal)", got["trainjob_excluded_nodes"])
 	}
-	if got["trainpilot_tasks|phase=Running"] != 1 || got["trainpilot_tasks|phase=Failed"] != 1 {
+	if got["trainjob_tasks|phase=Running"] != 1 || got["trainjob_tasks|phase=Failed"] != 1 {
 		t.Fatalf("unexpected phase counts: %+v", got)
 	}
-	if got["trainpilot_task_metered_gpu_seconds|name=run-1|namespace=ns-a|run_id=1"] != 960 {
-		t.Fatalf("metered gpu seconds = %v, want 960", got["trainpilot_task_metered_gpu_seconds|name=run-1|namespace=ns-a|run_id=1"])
+	if got["trainjob_task_metered_gpu_seconds|name=run-1|namespace=ns-a|run_id=1"] != 960 {
+		t.Fatalf("metered gpu seconds = %v, want 960", got["trainjob_task_metered_gpu_seconds|name=run-1|namespace=ns-a|run_id=1"])
 	}
 }

@@ -24,7 +24,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	ctrl "sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	trainpilotv1alpha1 "github.com/wutz/trainpilot/api/v1alpha1"
+	trainjobv1alpha1 "github.com/scclabs/trainjob/api/v1alpha1"
 )
 
 const sweepImage = "pytorch/pytorch:2.4.0"
@@ -34,7 +34,7 @@ func newGroupReconciler(t *testing.T, objs ...client.Object) (*TrainTaskGroupRec
 	s := testScheme(t)
 	c := fake.NewClientBuilder().
 		WithScheme(s).
-		WithStatusSubresource(&trainpilotv1alpha1.TrainTaskGroup{}, &trainpilotv1alpha1.TrainTask{}).
+		WithStatusSubresource(&trainjobv1alpha1.TrainTaskGroup{}, &trainjobv1alpha1.TrainTask{}).
 		WithObjects(objs...).
 		Build()
 	return &TrainTaskGroupReconciler{Client: c, Scheme: s}, c
@@ -46,19 +46,19 @@ func TestTrainTaskGroupMaxParallelismAndSuspend(t *testing.T) {
 		grpName      = "grid-exp"
 		instanceType = "gpu.h100.8x"
 	)
-	grp := &trainpilotv1alpha1.TrainTaskGroup{
+	grp := &trainjobv1alpha1.TrainTaskGroup{
 		Name:      grpName,
 		Namespace: testNamespace,
-		Labels:    map[string]string{"workspace.wutz.dev/name": "ws-alpha"},
-		Spec: trainpilotv1alpha1.TrainTaskGroupSpec{
+		Labels:    map[string]string{"workspace.scclabs.dev/name": "ws-alpha"},
+		Spec: trainjobv1alpha1.TrainTaskGroupSpec{
 			MaxParallelism: &maxParallel,
-			Template: trainpilotv1alpha1.TrainTaskSpec{
+			Template: trainjobv1alpha1.TrainTaskSpec{
 				Image:        sweepImage,
 				Command:      []string{"python train.py"},
 				InstanceType: instanceType,
 			},
-			Sweep: &trainpilotv1alpha1.TrainSweepSpec{
-				Strategy: trainpilotv1alpha1.SweepStrategyGrid,
+			Sweep: &trainjobv1alpha1.TrainSweepSpec{
+				Strategy: trainjobv1alpha1.SweepStrategyGrid,
 				EnvKeys:  []string{"LR"},
 				Values:   map[string][]string{"LR": {"1e-4", "3e-4", "1e-3"}},
 			},
@@ -72,7 +72,7 @@ func TestTrainTaskGroupMaxParallelismAndSuspend(t *testing.T) {
 		t.Fatalf("reconcile 1: %v", err)
 	}
 
-	var tasks trainpilotv1alpha1.TrainTaskList
+	var tasks trainjobv1alpha1.TrainTaskList
 	if err := c.List(ctx, &tasks, client.InNamespace(testNamespace)); err != nil {
 		t.Fatalf("list tasks: %v", err)
 	}
@@ -82,10 +82,10 @@ func TestTrainTaskGroupMaxParallelismAndSuspend(t *testing.T) {
 	var runningCount, stoppedCount int
 	for i := range tasks.Items {
 		tk := &tasks.Items[i]
-		if tk.Labels["workspace.wutz.dev/name"] != "ws-alpha" {
+		if tk.Labels["workspace.scclabs.dev/name"] != "ws-alpha" {
 			t.Fatalf("child missing workspace label: %+v", tk.Labels)
 		}
-		if tk.Spec.DesiredState == trainpilotv1alpha1.DesiredStateRunning {
+		if tk.Spec.DesiredState == trainjobv1alpha1.DesiredStateRunning {
 			runningCount++
 		} else {
 			stoppedCount++
@@ -96,7 +96,7 @@ func TestTrainTaskGroupMaxParallelismAndSuspend(t *testing.T) {
 	}
 
 	// Mark the first trial Succeeded and verify the third trial is promoted to Running.
-	tasks.Items[0].Status.Phase = trainpilotv1alpha1.PhaseSucceeded
+	tasks.Items[0].Status.Phase = trainjobv1alpha1.PhaseSucceeded
 	if err := c.Status().Update(ctx, &tasks.Items[0]); err != nil {
 		t.Fatalf("update status: %v", err)
 	}
@@ -107,13 +107,13 @@ func TestTrainTaskGroupMaxParallelismAndSuspend(t *testing.T) {
 		t.Fatalf("list tasks 2: %v", err)
 	}
 	for i := range tasks.Items {
-		if tasks.Items[i].Spec.DesiredState != trainpilotv1alpha1.DesiredStateRunning {
+		if tasks.Items[i].Spec.DesiredState != trainjobv1alpha1.DesiredStateRunning {
 			t.Fatalf("expected task %s to be promoted to Running", tasks.Items[i].Name)
 		}
 	}
 
 	// Suspend pauses active children and reports Suspended phase.
-	var latest trainpilotv1alpha1.TrainTaskGroup
+	var latest trainjobv1alpha1.TrainTaskGroup
 	if err := c.Get(ctx, req.NamespacedName, &latest); err != nil {
 		t.Fatalf("get group: %v", err)
 	}
@@ -127,7 +127,7 @@ func TestTrainTaskGroupMaxParallelismAndSuspend(t *testing.T) {
 	if err := c.Get(ctx, req.NamespacedName, &latest); err != nil {
 		t.Fatalf("get group after suspend: %v", err)
 	}
-	if latest.Status.Phase != trainpilotv1alpha1.GroupPhaseSuspended {
+	if latest.Status.Phase != trainjobv1alpha1.GroupPhaseSuspended {
 		t.Fatalf("phase = %q, want Suspended", latest.Status.Phase)
 	}
 }

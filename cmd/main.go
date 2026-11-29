@@ -45,12 +45,12 @@ import (
 	trainerv1alpha1 "github.com/kubeflow/trainer/v2/pkg/apis/trainer/v1alpha1"
 	jobsetv1alpha2 "sigs.k8s.io/jobset/api/jobset/v1alpha2"
 
-	trainpilotv1alpha1 "github.com/wutz/trainpilot/api/v1alpha1"
-	"github.com/wutz/trainpilot/internal/controller"
-	"github.com/wutz/trainpilot/internal/metrics"
-	"github.com/wutz/trainpilot/internal/render"
-	"github.com/wutz/trainpilot/internal/ui"
-	webhookv1alpha1 "github.com/wutz/trainpilot/internal/webhook/v1alpha1"
+	trainjobv1alpha1 "github.com/scclabs/trainjob/api/v1alpha1"
+	"github.com/scclabs/trainjob/internal/controller"
+	"github.com/scclabs/trainjob/internal/metrics"
+	"github.com/scclabs/trainjob/internal/render"
+	"github.com/scclabs/trainjob/internal/ui"
+	webhookv1alpha1 "github.com/scclabs/trainjob/internal/webhook/v1alpha1"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -62,7 +62,7 @@ var (
 func init() {
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 
-	utilruntime.Must(trainpilotv1alpha1.AddToScheme(scheme))
+	utilruntime.Must(trainjobv1alpha1.AddToScheme(scheme))
 	// The controller owns and watches objects from both Trainers and JobSets.
 	utilruntime.Must(trainerv1alpha1.AddToScheme(scheme))
 	utilruntime.Must(jobsetv1alpha2.AddToScheme(scheme))
@@ -214,7 +214,7 @@ func main() {
 		WebhookServer:                 webhookServer,
 		HealthProbeBindAddress:        probeAddr,
 		LeaderElection:                enableLeaderElection,
-		LeaderElectionID:              "968253f1.wutz.dev",
+		LeaderElectionID:              "trainjob.scclabs.dev",
 		LeaderElectionReleaseOnCancel: true,
 		Cache: cache.Options{
 			DefaultTransform: cache.TransformStripManagedFields(),

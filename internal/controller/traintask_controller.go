@@ -42,9 +42,9 @@ import (
 
 	trainerv1alpha1 "github.com/kubeflow/trainer/v2/pkg/apis/trainer/v1alpha1"
 
-	trainpilotv1alpha1 "github.com/wutz/trainpilot/api/v1alpha1"
-	"github.com/wutz/trainpilot/internal/metrics"
-	"github.com/wutz/trainpilot/internal/render"
+	trainjobv1alpha1 "github.com/scclabs/trainjob/api/v1alpha1"
+	"github.com/scclabs/trainjob/internal/metrics"
+	"github.com/scclabs/trainjob/internal/render"
 )
 
 const (
@@ -62,10 +62,10 @@ const (
 	// AnnotationAction carries an idempotent user action request
 	// (continue=<id>, rerun=<id>, stop=<id>). The id is compared against
 	// status.appliedAction so a repeated request is applied once.
-	AnnotationAction = "trainpilot.wutz.dev/action"
+	AnnotationAction = "trainjob.scclabs.dev/action"
 
 	// AnnotationActionApplied mirrors the last applied action id.
-	AnnotationActionApplied = "trainpilot.wutz.dev/applied-action"
+	AnnotationActionApplied = "trainjob.scclabs.dev/applied-action"
 
 	// taskLabel names the owning TrainTask on every object of a round.
 	taskLabel = render.TaskLabel
@@ -117,9 +117,9 @@ type TrainTaskReconciler struct {
 	Now func() time.Time
 }
 
-// +kubebuilder:rbac:groups=trainpilot.wutz.dev,resources=traintasks,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=trainpilot.wutz.dev,resources=traintasks/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=trainpilot.wutz.dev,resources=traintasks/finalizers,verbs=update
+// +kubebuilder:rbac:groups=trainjob.scclabs.dev,resources=traintasks,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=trainjob.scclabs.dev,resources=traintasks/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=trainjob.scclabs.dev,resources=traintasks/finalizers,verbs=update
 // +kubebuilder:rbac:groups=trainer.kubeflow.org,resources=trainjobs,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=trainer.kubeflow.org,resources=trainjobs/status,verbs=get;list;watch
 // +kubebuilder:rbac:groups=trainer.kubeflow.org,resources=trainingruntimes,verbs=get;list;watch;create;update;patch;delete
@@ -133,7 +133,7 @@ type TrainTaskReconciler struct {
 func (r *TrainTaskReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
 
-	var task trainpilotv1alpha1.TrainTask
+	var task trainjobv1alpha1.TrainTask
 	if err := r.Get(ctx, req.NamespacedName, &task); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
@@ -190,18 +190,18 @@ func (r *TrainTaskReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 
 // reconcile is the phase machine; it mutates task.Status in memory and returns
 // the requeue interval.
-func (r *TrainTaskReconciler) reconcile(ctx context.Context, task *trainpilotv1alpha1.TrainTask, now time.Time) (ctrl.Result, error) {
+func (r *TrainTaskReconciler) reconcile(ctx context.Context, task *trainjobv1alpha1.TrainTask, now time.Time) (ctrl.Result, error) {
 	// User stopped: close the segment, drop the round, release everything.
 	if !task.Spec.WantsRunning() {
-		if task.Status.Phase != trainpilotv1alpha1.PhaseStopped {
-			r.stopRound(ctx, task, now, trainpilotv1alpha1.ReasonUserStopped)
-			task.Status.Phase = trainpilotv1alpha1.PhaseStopped
-			task.Status.Reason = trainpilotv1alpha1.ReasonUserStopped
+		if task.Status.Phase != trainjobv1alpha1.PhaseStopped {
+			r.stopRound(ctx, task, now, trainjobv1alpha1.ReasonUserStopped)
+			task.Status.Phase = trainjobv1alpha1.PhaseStopped
+			task.Status.Reason = trainjobv1alpha1.ReasonUserStopped
 			task.Status.Message = "已停止：用户停止运行，worker 已释放"
 			task.Status.CompletionTime = timePtr(now)
 			r.setCondition(task, ConditionStopped, metav1.ConditionTrue, "UserStopped", "stopped by the user")
 			r.setCondition(task, ConditionWorkersReady, metav1.ConditionFalse, "Stopped", "task stopped by user")
-			metrics.TaskTerminalTotal.WithLabelValues(string(trainpilotv1alpha1.PhaseStopped), trainpilotv1alpha1.ReasonUserStopped).Inc()
+			metrics.TaskTerminalTotal.WithLabelValues(string(trainjobv1alpha1.PhaseStopped), trainjobv1alpha1.ReasonUserStopped).Inc()
 			r.event(task, corev1.EventTypeNormal, "Stopped", "task stopped by user")
 		}
 		return r.maybeCleanupTTL(ctx, task, now), nil
@@ -209,7 +209,7 @@ func (r *TrainTaskReconciler) reconcile(ctx context.Context, task *trainpilotv1a
 
 	// Resuming a Stopped task directly via spec.desiredState=Running / spec.suspend=false
 	// behaves like continue: keep RUN_ID, reset failure/preemption budgets, advance round.
-	if task.Status.Phase == trainpilotv1alpha1.PhaseStopped {
+	if task.Status.Phase == trainjobv1alpha1.PhaseStopped {
 		r.resumeStopped(task)
 	}
 
@@ -230,13 +230,13 @@ func (r *TrainTaskReconciler) reconcile(ctx context.Context, task *trainpilotv1a
 	// Max runtime is measured on metered time, not wall clock.
 	r.accrueMetering(task, now)
 	if limit := task.Spec.FaultTolerance.MaxRuntimeSeconds; limit > 0 && task.Status.MeteredSeconds >= limit {
-		r.endRun(ctx, task, now, trainpilotv1alpha1.ReasonMaxRuntimeExceeded)
+		r.endRun(ctx, task, now, trainjobv1alpha1.ReasonMaxRuntimeExceeded)
 		return r.maybeCleanupTTL(ctx, task, now), nil
 	}
 
 	// Enforce recovery backoff before creating the next round, even if child
 	// deletion watch events trigger an early Reconcile.
-	if task.Status.Phase == trainpilotv1alpha1.PhaseRecovering && task.Status.NextRoundAfter != nil {
+	if task.Status.Phase == trainjobv1alpha1.PhaseRecovering && task.Status.NextRoundAfter != nil {
 		if remaining := task.Status.NextRoundAfter.Sub(now); remaining > 0 {
 			return ctrl.Result{RequeueAfter: remaining}, nil
 		}
@@ -253,7 +253,7 @@ func (r *TrainTaskReconciler) reconcile(ctx context.Context, task *trainpilotv1a
 			// finishRound charges the preemption budget for ReasonPreempted.
 			r.event(task, corev1.EventTypeWarning, "Preempted",
 				fmt.Sprintf("round %d was removed by the platform", round.Round))
-			return r.finishRound(ctx, task, round, now, trainpilotv1alpha1.ReasonPreempted, false)
+			return r.finishRound(ctx, task, round, now, trainjobv1alpha1.ReasonPreempted, false)
 		}
 		return r.startOrQueue(ctx, task, round, now)
 	case err != nil:
@@ -265,7 +265,7 @@ func (r *TrainTaskReconciler) reconcile(ctx context.Context, task *trainpilotv1a
 
 // startOrQueue creates the round's TrainJob and leaves the task Queued until
 // Kueue admits it.
-func (r *TrainTaskReconciler) startOrQueue(ctx context.Context, task *trainpilotv1alpha1.TrainTask, round render.Round, now time.Time) (ctrl.Result, error) {
+func (r *TrainTaskReconciler) startOrQueue(ctx context.Context, task *trainjobv1alpha1.TrainTask, round render.Round, now time.Time) (ctrl.Result, error) {
 	if task.Status.QueuedSince == nil {
 		task.Status.QueuedSince = timePtr(now)
 	}
@@ -283,7 +283,7 @@ func (r *TrainTaskReconciler) startOrQueue(ctx context.Context, task *trainpilot
 	// Without a queue there is nothing to wait for: the TrainJob is created
 	// unsuspended and its workers start as soon as the scheduler places them.
 	if render.QueueName(task, r.renderOptions()) == "" {
-		task.Status.Phase = trainpilotv1alpha1.PhaseStarting
+		task.Status.Phase = trainjobv1alpha1.PhaseStarting
 		task.Status.QueuedSince = nil
 		task.Status.StartingSince = timePtr(now)
 		task.Status.Message = "启动中：等待 worker 调度"
@@ -291,7 +291,7 @@ func (r *TrainTaskReconciler) startOrQueue(ctx context.Context, task *trainpilot
 		return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
 	}
 
-	task.Status.Phase = trainpilotv1alpha1.PhaseQueued
+	task.Status.Phase = trainjobv1alpha1.PhaseQueued
 	task.Status.Message = "排队中：等待 Kueue 准入"
 	r.setCondition(task, ConditionQueued, metav1.ConditionFalse, ConditionReasonNotAdmitted, "waiting for Kueue admission")
 	r.event(task, corev1.EventTypeNormal, "Queued", "TrainJob created suspended, waiting for Kueue admission")
@@ -317,24 +317,24 @@ func (r *TrainTaskReconciler) renderOptions() render.Options {
 // TrainJob can wait for as long as Kueue keeps it out of the queue.
 // A timeout can also fire mid-restart, when the previous round was already
 // metered, so it closes whatever segment is open and drops stale round objects.
-func (r *TrainTaskReconciler) queueExpired(ctx context.Context, task *trainpilotv1alpha1.TrainTask, now time.Time) bool {
+func (r *TrainTaskReconciler) queueExpired(ctx context.Context, task *trainjobv1alpha1.TrainTask, now time.Time) bool {
 	timeout := time.Duration(task.Spec.FaultTolerance.QueueTimeoutSeconds) * time.Second
 	if timeout <= 0 || task.Status.QueuedSince == nil || now.Sub(task.Status.QueuedSince.Time) <= timeout {
 		return false
 	}
-	r.stopRound(ctx, task, now, trainpilotv1alpha1.ReasonQueueTimeout)
-	task.Status.Phase = trainpilotv1alpha1.PhaseInterrupted
-	task.Status.Reason = trainpilotv1alpha1.ReasonQueueTimeout
+	r.stopRound(ctx, task, now, trainjobv1alpha1.ReasonQueueTimeout)
+	task.Status.Phase = trainjobv1alpha1.PhaseInterrupted
+	task.Status.Reason = trainjobv1alpha1.ReasonQueueTimeout
 	task.Status.Message = "已中断：排队超时，未获得资源"
 	task.Status.CompletionTime = timePtr(now)
-	r.setCondition(task, ConditionQueued, metav1.ConditionFalse, trainpilotv1alpha1.ReasonQueueTimeout, "queue timeout")
-	metrics.TaskTerminalTotal.WithLabelValues(string(trainpilotv1alpha1.PhaseInterrupted), trainpilotv1alpha1.ReasonQueueTimeout).Inc()
+	r.setCondition(task, ConditionQueued, metav1.ConditionFalse, trainjobv1alpha1.ReasonQueueTimeout, "queue timeout")
+	metrics.TaskTerminalTotal.WithLabelValues(string(trainjobv1alpha1.PhaseInterrupted), trainjobv1alpha1.ReasonQueueTimeout).Inc()
 	r.event(task, corev1.EventTypeWarning, "QueueTimeout", "task waited longer than the queue timeout")
 	return true
 }
 
 // startRound renders the runtime and TrainJob for the round and creates them.
-func (r *TrainTaskReconciler) startRound(ctx context.Context, task *trainpilotv1alpha1.TrainTask, round render.Round) error {
+func (r *TrainTaskReconciler) startRound(ctx context.Context, task *trainjobv1alpha1.TrainTask, round render.Round) error {
 	opts := r.renderOptions()
 
 	rt := render.TrainingRuntime(task, round, opts)
@@ -374,7 +374,7 @@ func (r *TrainTaskReconciler) startRound(ctx context.Context, task *trainpilotv1
 }
 
 // observeRound reads the current round's pods and TrainJob and advances the phase.
-func (r *TrainTaskReconciler) observeRound(ctx context.Context, task *trainpilotv1alpha1.TrainTask,
+func (r *TrainTaskReconciler) observeRound(ctx context.Context, task *trainjobv1alpha1.TrainTask,
 	tj *trainerv1alpha1.TrainJob, round render.Round, now time.Time) (ctrl.Result, error) {
 
 	pods, err := r.roundPods(ctx, task, round)
@@ -386,7 +386,7 @@ func (r *TrainTaskReconciler) observeRound(ctx context.Context, task *trainpilot
 	// suspended TrainJob has no worker pods yet, so nothing is starting: keeping
 	// the task Queued keeps the queue timeout running and the startup timeout
 	// stopped.
-	if task.Status.Phase == trainpilotv1alpha1.PhaseQueued || task.Status.Phase == "" {
+	if task.Status.Phase == trainjobv1alpha1.PhaseQueued || task.Status.Phase == "" {
 		if suspended(tj) {
 			if task.Status.QueuedSince == nil {
 				task.Status.QueuedSince = timePtr(now)
@@ -394,12 +394,12 @@ func (r *TrainTaskReconciler) observeRound(ctx context.Context, task *trainpilot
 			if r.queueExpired(ctx, task, now) {
 				return r.maybeCleanupTTL(ctx, task, now), nil
 			}
-			task.Status.Phase = trainpilotv1alpha1.PhaseQueued
+			task.Status.Phase = trainjobv1alpha1.PhaseQueued
 			task.Status.Message = "排队中：等待 Kueue 准入"
 			r.setCondition(task, ConditionQueued, metav1.ConditionFalse, ConditionReasonNotAdmitted, "waiting for Kueue admission")
 			return ctrl.Result{RequeueAfter: queueRequeue}, nil
 		}
-		task.Status.Phase = trainpilotv1alpha1.PhaseStarting
+		task.Status.Phase = trainjobv1alpha1.PhaseStarting
 		task.Status.QueuedSince = nil
 		if task.Status.StartingSince == nil {
 			task.Status.StartingSince = timePtr(now)
@@ -413,12 +413,12 @@ func (r *TrainTaskReconciler) observeRound(ctx context.Context, task *trainpilot
 	// budget and the next round queues again.
 	if suspended(tj) {
 		r.event(task, corev1.EventTypeWarning, "Preempted", "Kueue suspended the TrainJob to reclaim its quota")
-		return r.finishRound(ctx, task, round, now, trainpilotv1alpha1.ReasonPreempted, false)
+		return r.finishRound(ctx, task, round, now, trainjobv1alpha1.ReasonPreempted, false)
 	}
 
 	r.refreshWorkers(task, pods)
 
-	if task.Status.Phase == trainpilotv1alpha1.PhaseStarting || task.Status.Phase == trainpilotv1alpha1.PhaseRecovering {
+	if task.Status.Phase == trainjobv1alpha1.PhaseStarting || task.Status.Phase == trainjobv1alpha1.PhaseRecovering {
 		if allRunning(pods, int(task.Spec.Workers)) {
 			r.markRunning(task, pods, now)
 			r.event(task, corev1.EventTypeNormal, "Running", "all workers are running")
@@ -451,22 +451,22 @@ func (r *TrainTaskReconciler) observeRound(ctx context.Context, task *trainpilot
 }
 
 // finishRound closes the segment, meters it and decides restart vs terminal.
-func (r *TrainTaskReconciler) finishRound(ctx context.Context, task *trainpilotv1alpha1.TrainTask,
+func (r *TrainTaskReconciler) finishRound(ctx context.Context, task *trainjobv1alpha1.TrainTask,
 	round render.Round, now time.Time, reason string, _ bool) (ctrl.Result, error) {
 
 	r.closeSegment(task, now, reason)
 	metrics.RoundTerminationsTotal.WithLabelValues(reason).Inc()
 
-	success := reason == trainpilotv1alpha1.ReasonSucceeded
+	success := reason == trainjobv1alpha1.ReasonSucceeded
 	if success {
 		// Keep the finished round and its pods by default (until TTL, if configured):
 		// they are the only record of the workers' output, and a Succeeded pod holds
 		// no compute resources. Deleting the task still cascades everything away.
-		task.Status.Phase = trainpilotv1alpha1.PhaseSucceeded
+		task.Status.Phase = trainjobv1alpha1.PhaseSucceeded
 		task.Status.Reason = reason
 		task.Status.Message = "成功：所有 worker 正常退出"
 		task.Status.CompletionTime = timePtr(now)
-		metrics.TaskTerminalTotal.WithLabelValues(string(trainpilotv1alpha1.PhaseSucceeded), reason).Inc()
+		metrics.TaskTerminalTotal.WithLabelValues(string(trainjobv1alpha1.PhaseSucceeded), reason).Inc()
 		r.event(task, corev1.EventTypeNormal, "Succeeded", "all workers exited successfully")
 		return r.maybeCleanupTTL(ctx, task, now), nil
 	}
@@ -478,7 +478,7 @@ func (r *TrainTaskReconciler) finishRound(ctx context.Context, task *trainpilotv
 
 	// Classify: preemption spends the operator-side budget, everything else the
 	// user-facing restart budget.
-	if reason == trainpilotv1alpha1.ReasonPreempted {
+	if reason == trainjobv1alpha1.ReasonPreempted {
 		task.Status.PreemptionCount++
 	} else {
 		task.Status.RestartCount++
@@ -492,17 +492,17 @@ func (r *TrainTaskReconciler) finishRound(ctx context.Context, task *trainpilotv
 	task.Status.MaxPreemptions = maxPreemptions
 
 	if task.Status.PreemptionCount > maxPreemptions {
-		return r.terminal(task, now, trainpilotv1alpha1.PhaseInterrupted,
-			trainpilotv1alpha1.ReasonPreemptionsExhausted, "已中断：抢占重排次数已达上限")
+		return r.terminal(task, now, trainjobv1alpha1.PhaseInterrupted,
+			trainjobv1alpha1.ReasonPreemptionsExhausted, "已中断：抢占重排次数已达上限")
 	}
 	if task.Status.RestartCount > maxRestarts {
-		return r.terminal(task, now, trainpilotv1alpha1.PhaseFailed,
-			trainpilotv1alpha1.ReasonRestartsExhausted, "失败：自动重启次数已达上限")
+		return r.terminal(task, now, trainjobv1alpha1.PhaseFailed,
+			trainjobv1alpha1.ReasonRestartsExhausted, "失败：自动重启次数已达上限")
 	}
 
 	// Back off a little so a crash loop cannot spin the API server.
 	backoff := time.Duration(min(10*int(task.Status.RestartCount)+5, 60)) * time.Second
-	task.Status.Phase = trainpilotv1alpha1.PhaseRecovering
+	task.Status.Phase = trainjobv1alpha1.PhaseRecovering
 	task.Status.Reason = reason
 	task.Status.Round = round.Round + 1
 	task.Status.QueuedSince = nil
@@ -512,8 +512,8 @@ func (r *TrainTaskReconciler) finishRound(ctx context.Context, task *trainpilotv
 	return ctrl.Result{RequeueAfter: backoff}, nil
 }
 
-func (r *TrainTaskReconciler) terminal(task *trainpilotv1alpha1.TrainTask,
-	now time.Time, phase trainpilotv1alpha1.TrainTaskPhase, reason, message string) (ctrl.Result, error) {
+func (r *TrainTaskReconciler) terminal(task *trainjobv1alpha1.TrainTask,
+	now time.Time, phase trainjobv1alpha1.TrainTaskPhase, reason, message string) (ctrl.Result, error) {
 	task.Status.Phase = phase
 	task.Status.Reason = reason
 	task.Status.Message = message
@@ -525,17 +525,17 @@ func (r *TrainTaskReconciler) terminal(task *trainpilotv1alpha1.TrainTask,
 }
 
 // endRun closes an open segment and terminates the run.
-func (r *TrainTaskReconciler) endRun(ctx context.Context, task *trainpilotv1alpha1.TrainTask, now time.Time, reason string) {
+func (r *TrainTaskReconciler) endRun(ctx context.Context, task *trainjobv1alpha1.TrainTask, now time.Time, reason string) {
 	r.closeSegment(task, now, reason)
 	metrics.RoundTerminationsTotal.WithLabelValues(reason).Inc()
 	round := render.Round{RunID: task.Spec.RunID, Round: max(task.Status.Round, 1)}
 	r.deleteRound(ctx, task, round)
-	phase := trainpilotv1alpha1.PhaseFailed
+	phase := trainjobv1alpha1.PhaseFailed
 	switch reason {
-	case trainpilotv1alpha1.ReasonMaxRuntimeExceeded:
-		phase = trainpilotv1alpha1.PhaseFailed
-	case trainpilotv1alpha1.ReasonUserStopped:
-		phase = trainpilotv1alpha1.PhaseStopped
+	case trainjobv1alpha1.ReasonMaxRuntimeExceeded:
+		phase = trainjobv1alpha1.PhaseFailed
+	case trainjobv1alpha1.ReasonUserStopped:
+		phase = trainjobv1alpha1.PhaseStopped
 	}
 	task.Status.Phase = phase
 	task.Status.Reason = reason
@@ -547,7 +547,7 @@ func (r *TrainTaskReconciler) endRun(ctx context.Context, task *trainpilotv1alph
 }
 
 // stopRound closes the segment and removes the round's objects.
-func (r *TrainTaskReconciler) stopRound(ctx context.Context, task *trainpilotv1alpha1.TrainTask, now time.Time, reason string) {
+func (r *TrainTaskReconciler) stopRound(ctx context.Context, task *trainjobv1alpha1.TrainTask, now time.Time, reason string) {
 	r.closeSegment(task, now, reason)
 	metrics.RoundTerminationsTotal.WithLabelValues(reason).Inc()
 	round := render.Round{RunID: task.Spec.RunID, Round: max(task.Status.Round, 1)}
@@ -561,7 +561,7 @@ func (r *TrainTaskReconciler) stopRound(ctx context.Context, task *trainpilotv1a
 
 // maybeCleanupTTL reclaims finished round objects (e.g. Succeeded TrainJob,
 // JobSet, headless Service, and Pods) once TTLSecondsAfterFinished has elapsed.
-func (r *TrainTaskReconciler) maybeCleanupTTL(ctx context.Context, task *trainpilotv1alpha1.TrainTask, now time.Time) ctrl.Result {
+func (r *TrainTaskReconciler) maybeCleanupTTL(ctx context.Context, task *trainjobv1alpha1.TrainTask, now time.Time) ctrl.Result {
 	if task.Status.StartedRound == 0 || task.Status.CompletionTime == nil {
 		return ctrl.Result{}
 	}
@@ -585,7 +585,7 @@ func (r *TrainTaskReconciler) maybeCleanupTTL(ctx context.Context, task *trainpi
 }
 
 // beginRun resets per-run state when spec.runID changes (重跑).
-func (r *TrainTaskReconciler) beginRun(ctx context.Context, task *trainpilotv1alpha1.TrainTask) error {
+func (r *TrainTaskReconciler) beginRun(ctx context.Context, task *trainjobv1alpha1.TrainTask) error {
 	oldRun := task.Status.RunID
 
 	// Remove everything owned by the previous run.
@@ -638,7 +638,7 @@ func (r *TrainTaskReconciler) beginRun(ctx context.Context, task *trainpilotv1al
 	task.Status.Reason = ""
 	task.Status.StartingStep = ""
 	task.Status.AppliedAction = ""
-	task.Status.Phase = trainpilotv1alpha1.PhaseQueued
+	task.Status.Phase = trainjobv1alpha1.PhaseQueued
 	task.Status.Message = "排队中"
 	r.setCondition(task, ConditionStopped, metav1.ConditionFalse, "RunStarted", "run started")
 	if oldRun != 0 {
@@ -647,7 +647,7 @@ func (r *TrainTaskReconciler) beginRun(ctx context.Context, task *trainpilotv1al
 	return nil
 }
 
-func (r *TrainTaskReconciler) deleteRound(ctx context.Context, task *trainpilotv1alpha1.TrainTask, round render.Round) {
+func (r *TrainTaskReconciler) deleteRound(ctx context.Context, task *trainjobv1alpha1.TrainTask, round render.Round) {
 	task.Status.StartedRound = 0
 	name := render.Names(task.Name, round)
 	_ = r.Delete(ctx, &trainerv1alpha1.TrainJob{Name: name, Namespace: task.Namespace})
@@ -655,7 +655,7 @@ func (r *TrainTaskReconciler) deleteRound(ctx context.Context, task *trainpilotv
 }
 
 // roundPods lists the worker pods of one round.
-func (r *TrainTaskReconciler) roundPods(ctx context.Context, task *trainpilotv1alpha1.TrainTask, round render.Round) ([]corev1.Pod, error) {
+func (r *TrainTaskReconciler) roundPods(ctx context.Context, task *trainjobv1alpha1.TrainTask, round render.Round) ([]corev1.Pod, error) {
 	var pods corev1.PodList
 	if err := r.List(ctx, &pods, client.InNamespace(task.Namespace), client.MatchingLabels{
 		taskLabel:  task.Name,
@@ -701,8 +701,8 @@ func podReady(p *corev1.Pod) bool {
 
 // markRunning opens the metered segment (metering starts when every worker is
 // running).
-func (r *TrainTaskReconciler) markRunning(task *trainpilotv1alpha1.TrainTask, pods []corev1.Pod, now time.Time) {
-	task.Status.Phase = trainpilotv1alpha1.PhaseRunning
+func (r *TrainTaskReconciler) markRunning(task *trainjobv1alpha1.TrainTask, pods []corev1.Pod, now time.Time) {
+	task.Status.Phase = trainjobv1alpha1.PhaseRunning
 	task.Status.Reason = ""
 	task.Status.StartingStep = ""
 	task.Status.QueuedSince = nil
@@ -715,7 +715,7 @@ func (r *TrainTaskReconciler) markRunning(task *trainpilotv1alpha1.TrainTask, po
 	if task.Status.SegmentStartedAt == nil {
 		task.Status.SegmentStartedAt = timePtr(now)
 	}
-	task.Status.Segments = append(task.Status.Segments, trainpilotv1alpha1.RunSegment{
+	task.Status.Segments = append(task.Status.Segments, trainjobv1alpha1.RunSegment{
 		RunID:         task.Spec.RunID,
 		Round:         task.Status.Round,
 		StartedAt:     timePtr(now),
@@ -729,7 +729,7 @@ func (r *TrainTaskReconciler) markRunning(task *trainpilotv1alpha1.TrainTask, po
 // openSegmentFromPods meters a round the operator never saw as Running. The
 // segment is backdated to the earliest worker start so a short round still
 // reports its metered time instead of zero.
-func (r *TrainTaskReconciler) openSegmentFromPods(task *trainpilotv1alpha1.TrainTask, pods []corev1.Pod, now time.Time) {
+func (r *TrainTaskReconciler) openSegmentFromPods(task *trainjobv1alpha1.TrainTask, pods []corev1.Pod, now time.Time) {
 	if task.Status.SegmentStartedAt != nil {
 		return
 	}
@@ -751,7 +751,7 @@ func (r *TrainTaskReconciler) openSegmentFromPods(task *trainpilotv1alpha1.Train
 		task.Status.StartedAt = timePtr(start)
 	}
 	task.Status.SegmentStartedAt = timePtr(start)
-	task.Status.Segments = append(task.Status.Segments, trainpilotv1alpha1.RunSegment{
+	task.Status.Segments = append(task.Status.Segments, trainjobv1alpha1.RunSegment{
 		RunID:         task.Spec.RunID,
 		Round:         task.Status.Round,
 		StartedAt:     timePtr(start),
@@ -761,8 +761,8 @@ func (r *TrainTaskReconciler) openSegmentFromPods(task *trainpilotv1alpha1.Train
 }
 
 // updateStartingStep maps pod state onto the starting sub-steps.
-func (r *TrainTaskReconciler) updateStartingStep(task *trainpilotv1alpha1.TrainTask, pods []corev1.Pod, now time.Time) {
-	step := trainpilotv1alpha1.StepAllocatingResources
+func (r *TrainTaskReconciler) updateStartingStep(task *trainjobv1alpha1.TrainTask, pods []corev1.Pod, now time.Time) {
+	step := trainjobv1alpha1.StepAllocatingResources
 	for i := range pods {
 		p := &pods[i]
 		switch p.Status.Phase {
@@ -774,23 +774,23 @@ func (r *TrainTaskReconciler) updateStartingStep(task *trainpilotv1alpha1.TrainT
 				reason := cs.State.Waiting.Reason
 				switch {
 				case reason == "ContainerCreating":
-					step = laterStep(step, trainpilotv1alpha1.StepMountingStorage)
+					step = laterStep(step, trainjobv1alpha1.StepMountingStorage)
 				case reason == "CreateContainerConfigError" || reason == "CreateContainerError":
-					step = laterStep(step, trainpilotv1alpha1.StepMountingStorage)
+					step = laterStep(step, trainjobv1alpha1.StepMountingStorage)
 				case strings.Contains(reason, "ImagePull") || reason == "ErrImagePull":
-					step = laterStep(step, trainpilotv1alpha1.StepPullingImage)
+					step = laterStep(step, trainjobv1alpha1.StepPullingImage)
 				default:
-					step = laterStep(step, trainpilotv1alpha1.StepStartingContainers)
+					step = laterStep(step, trainjobv1alpha1.StepStartingContainers)
 				}
 			}
 			for _, cond := range p.Status.Conditions {
 				if cond.Type == corev1.PodScheduled && cond.Status == corev1.ConditionFalse &&
 					cond.Reason == corev1.PodReasonUnschedulable {
-					step = trainpilotv1alpha1.StepAllocatingResources
+					step = trainjobv1alpha1.StepAllocatingResources
 				}
 			}
 		case corev1.PodRunning:
-			step = laterStep(step, trainpilotv1alpha1.StepStartingContainers)
+			step = laterStep(step, trainjobv1alpha1.StepStartingContainers)
 		}
 	}
 	task.Status.StartingStep = step
@@ -800,10 +800,10 @@ func (r *TrainTaskReconciler) updateStartingStep(task *trainpilotv1alpha1.TrainT
 
 func laterStep(cur, next string) string {
 	order := map[string]int{
-		trainpilotv1alpha1.StepAllocatingResources: 0,
-		trainpilotv1alpha1.StepMountingStorage:     1,
-		trainpilotv1alpha1.StepPullingImage:        2,
-		trainpilotv1alpha1.StepStartingContainers:  3,
+		trainjobv1alpha1.StepAllocatingResources: 0,
+		trainjobv1alpha1.StepMountingStorage:     1,
+		trainjobv1alpha1.StepPullingImage:        2,
+		trainjobv1alpha1.StepStartingContainers:  3,
 	}
 	if order[next] > order[cur] {
 		return next
@@ -813,7 +813,7 @@ func laterStep(cur, next string) string {
 
 // detectStartupFailure returns a reason when the round cannot start: image pull
 // or config errors, or a startup that exceeds startupTimeout.
-func (r *TrainTaskReconciler) detectStartupFailure(task *trainpilotv1alpha1.TrainTask,
+func (r *TrainTaskReconciler) detectStartupFailure(task *trainjobv1alpha1.TrainTask,
 	pods []corev1.Pod, now time.Time) string {
 	for i := range pods {
 		for _, cs := range pods[i].Status.ContainerStatuses {
@@ -823,22 +823,22 @@ func (r *TrainTaskReconciler) detectStartupFailure(task *trainpilotv1alpha1.Trai
 			switch cs.State.Waiting.Reason {
 			case "ImagePullBackOff", "ErrImagePull", "InvalidImageName":
 				task.Status.Message = "启动失败：" + cs.State.Waiting.Message
-				return trainpilotv1alpha1.ReasonStartupCheckFailed
+				return trainjobv1alpha1.ReasonStartupCheckFailed
 			case "CreateContainerConfigError":
 				task.Status.Message = "启动失败：" + cs.State.Waiting.Message
-				return trainpilotv1alpha1.ReasonStartupCheckFailed
+				return trainjobv1alpha1.ReasonStartupCheckFailed
 			}
 		}
 	}
 	// The startup clock starts at admission, not at enqueue: time spent waiting
 	// for Kueue must not count as a failed startup.
 	if task.Status.StartingSince != nil && now.Sub(task.Status.StartingSince.Time) > startupTimeout {
-		return trainpilotv1alpha1.ReasonStartupCheckFailed
+		return trainjobv1alpha1.ReasonStartupCheckFailed
 	}
 	// Starting is timestamped by the earliest pod; fall back to segment start.
 	for i := range pods {
 		if started := pods[i].Status.StartTime; started != nil && now.Sub(started.Time) > startupTimeout {
-			return trainpilotv1alpha1.ReasonStartupCheckFailed
+			return trainjobv1alpha1.ReasonStartupCheckFailed
 		}
 	}
 	return ""
@@ -846,7 +846,7 @@ func (r *TrainTaskReconciler) detectStartupFailure(task *trainpilotv1alpha1.Trai
 
 // detectWorkerFailure returns a reason when the round failed for process exit
 // or infrastructure reasons before the TrainJob condition has settled.
-func (r *TrainTaskReconciler) detectWorkerFailure(ctx context.Context, task *trainpilotv1alpha1.TrainTask,
+func (r *TrainTaskReconciler) detectWorkerFailure(ctx context.Context, task *trainjobv1alpha1.TrainTask,
 	pods []corev1.Pod, now time.Time) string {
 
 	// Check pod/container failure first so a sibling pod getting deleted by
@@ -855,19 +855,19 @@ func (r *TrainTaskReconciler) detectWorkerFailure(ctx context.Context, task *tra
 		p := &pods[i]
 		if p.Status.Phase == corev1.PodFailed {
 			if p.Status.Reason == "Evicted" {
-				return trainpilotv1alpha1.ReasonPreempted
+				return trainjobv1alpha1.ReasonPreempted
 			}
 			if p.Status.Reason == "NodeAffinity" || p.Status.Reason == "Shutdown" || p.Status.Reason == "NodeShutdown" {
 				if p.Spec.NodeName != "" {
 					r.excludeNode(task, p.Spec.NodeName)
 				}
-				return trainpilotv1alpha1.ReasonNodeFailure
+				return trainjobv1alpha1.ReasonNodeFailure
 			}
-			return trainpilotv1alpha1.ReasonExitCode
+			return trainjobv1alpha1.ReasonExitCode
 		}
 		for _, cs := range p.Status.ContainerStatuses {
 			if cs.State.Terminated != nil && cs.State.Terminated.ExitCode != 0 {
-				return trainpilotv1alpha1.ReasonExitCode
+				return trainjobv1alpha1.ReasonExitCode
 			}
 		}
 	}
@@ -885,26 +885,26 @@ func (r *TrainTaskReconciler) detectWorkerFailure(ctx context.Context, task *tra
 		if err := r.Get(ctx, types.NamespacedName{Name: p.Spec.NodeName}, &node); err != nil {
 			if apierrors.IsNotFound(err) {
 				r.excludeNode(task, p.Spec.NodeName)
-				return trainpilotv1alpha1.ReasonNodeFailure
+				return trainjobv1alpha1.ReasonNodeFailure
 			}
 			continue
 		}
 		if nodeUnhealthy(&node, now) {
 			r.excludeNode(task, p.Spec.NodeName)
-			return trainpilotv1alpha1.ReasonNodeFailure
+			return trainjobv1alpha1.ReasonNodeFailure
 		}
 	}
 
 	// A vanished/terminating pod on healthy nodes with no failed container means
 	// external eviction or preemption.
 	if terminatingPod {
-		return trainpilotv1alpha1.ReasonPreempted
+		return trainjobv1alpha1.ReasonPreempted
 	}
 	return ""
 }
 
 // excludeNode records a bad node for the rest of the run, FIFO-evicting past the cap.
-func (r *TrainTaskReconciler) excludeNode(task *trainpilotv1alpha1.TrainTask, node string) {
+func (r *TrainTaskReconciler) excludeNode(task *trainjobv1alpha1.TrainTask, node string) {
 	if slices.Contains(task.Status.ExcludedNodes, node) {
 		return
 	}
@@ -937,12 +937,12 @@ func nodeUnhealthy(n *corev1.Node, now time.Time) bool {
 }
 
 // refreshWorkers mirrors pod placement into status (运行记录).
-func (r *TrainTaskReconciler) refreshWorkers(task *trainpilotv1alpha1.TrainTask, pods []corev1.Pod) {
-	workers := make([]trainpilotv1alpha1.WorkerPod, 0, len(pods))
+func (r *TrainTaskReconciler) refreshWorkers(task *trainjobv1alpha1.TrainTask, pods []corev1.Pod) {
+	workers := make([]trainjobv1alpha1.WorkerPod, 0, len(pods))
 	for i := range pods {
 		p := &pods[i]
 		idx, _ := strconv.Atoi(p.Annotations["batch.kubernetes.io/job-completion-index"])
-		workers = append(workers, trainpilotv1alpha1.WorkerPod{
+		workers = append(workers, trainjobv1alpha1.WorkerPod{
 			Name:        p.Name,
 			WorkerIndex: int32(idx),
 			Node:        p.Spec.NodeName,
@@ -954,7 +954,7 @@ func (r *TrainTaskReconciler) refreshWorkers(task *trainpilotv1alpha1.TrainTask,
 }
 
 // accrueMetering updates the open segment's metered seconds.
-func (r *TrainTaskReconciler) accrueMetering(task *trainpilotv1alpha1.TrainTask, now time.Time) {
+func (r *TrainTaskReconciler) accrueMetering(task *trainjobv1alpha1.TrainTask, now time.Time) {
 	start := task.Status.SegmentStartedAt
 	if start == nil {
 		return
@@ -972,7 +972,7 @@ func (r *TrainTaskReconciler) accrueMetering(task *trainpilotv1alpha1.TrainTask,
 }
 
 // closeSegment ends the open metered segment and trims old history past maxSegments.
-func (r *TrainTaskReconciler) closeSegment(task *trainpilotv1alpha1.TrainTask, now time.Time, reason string) {
+func (r *TrainTaskReconciler) closeSegment(task *trainjobv1alpha1.TrainTask, now time.Time, reason string) {
 	if task.Status.SegmentStartedAt == nil || len(task.Status.Segments) == 0 {
 		return
 	}
@@ -997,7 +997,7 @@ func (r *TrainTaskReconciler) closeSegment(task *trainpilotv1alpha1.TrainTask, n
 
 // recomputeMetered refreshes accumulated metered seconds and GPU-seconds from
 // archived totals plus retained segments.
-func (r *TrainTaskReconciler) recomputeMetered(task *trainpilotv1alpha1.TrainTask) {
+func (r *TrainTaskReconciler) recomputeMetered(task *trainjobv1alpha1.TrainTask) {
 	seconds := task.Status.ArchivedMeteredSeconds
 	gpuSeconds := task.Status.ArchivedMeteredGPUSeconds
 	for i := range task.Status.Segments {
@@ -1023,12 +1023,12 @@ func trainJobOutcome(tj *trainerv1alpha1.TrainJob) (bool, string) {
 		}
 		switch c.Type {
 		case trainerv1alpha1.TrainJobComplete:
-			return true, trainpilotv1alpha1.ReasonSucceeded
+			return true, trainjobv1alpha1.ReasonSucceeded
 		case trainerv1alpha1.TrainJobFailed:
 			if c.Reason == trainerv1alpha1.TrainJobDeadlineExceededReason {
-				return true, trainpilotv1alpha1.ReasonMaxRuntimeExceeded
+				return true, trainjobv1alpha1.ReasonMaxRuntimeExceeded
 			}
-			return true, trainpilotv1alpha1.ReasonExitCode
+			return true, trainjobv1alpha1.ReasonExitCode
 		}
 	}
 	return false, ""
@@ -1036,7 +1036,7 @@ func trainJobOutcome(tj *trainerv1alpha1.TrainJob) (bool, string) {
 
 // applyAction consumes an idempotent stop/continue/rerun request from the annotation.
 // It returns true when spec or metadata changed and must be persisted via Update.
-func (r *TrainTaskReconciler) applyAction(task *trainpilotv1alpha1.TrainTask) bool {
+func (r *TrainTaskReconciler) applyAction(task *trainjobv1alpha1.TrainTask) bool {
 	raw := task.Annotations[AnnotationAction]
 	if raw == "" || raw == task.Annotations[AnnotationActionApplied] {
 		return false
@@ -1044,10 +1044,10 @@ func (r *TrainTaskReconciler) applyAction(task *trainpilotv1alpha1.TrainTask) bo
 	verb, _, _ := strings.Cut(raw, "=")
 	switch verb {
 	case "stop":
-		task.Spec.DesiredState = trainpilotv1alpha1.DesiredStateStopped
+		task.Spec.DesiredState = trainjobv1alpha1.DesiredStateStopped
 	case "continue", "rerun":
-		if task.Spec.DesiredState == trainpilotv1alpha1.DesiredStateStopped {
-			task.Spec.DesiredState = trainpilotv1alpha1.DesiredStateRunning
+		if task.Spec.DesiredState == trainjobv1alpha1.DesiredStateStopped {
+			task.Spec.DesiredState = trainjobv1alpha1.DesiredStateRunning
 		}
 		task.Spec.Suspend = false
 		if verb == "rerun" {
@@ -1067,7 +1067,7 @@ func (r *TrainTaskReconciler) applyAction(task *trainpilotv1alpha1.TrainTask) bo
 // applyStatusAction applies the status half of a continue request (继续运行):
 // same RUN_ID, both budgets reset, new round prepared. Keyed on the action id
 // so a repeated annotation is applied once.
-func (r *TrainTaskReconciler) applyStatusAction(task *trainpilotv1alpha1.TrainTask) {
+func (r *TrainTaskReconciler) applyStatusAction(task *trainjobv1alpha1.TrainTask) {
 	raw := task.Annotations[AnnotationAction]
 	if raw == "" || raw == task.Status.AppliedAction {
 		return
@@ -1081,18 +1081,18 @@ func (r *TrainTaskReconciler) applyStatusAction(task *trainpilotv1alpha1.TrainTa
 	}
 }
 
-func (r *TrainTaskReconciler) resumeStopped(task *trainpilotv1alpha1.TrainTask) {
+func (r *TrainTaskReconciler) resumeStopped(task *trainjobv1alpha1.TrainTask) {
 	r.resetForContinue(task, "Resumed", "resumed via spec")
 }
 
-func (r *TrainTaskReconciler) resetForContinue(task *trainpilotv1alpha1.TrainTask, condReason, condMsg string) {
+func (r *TrainTaskReconciler) resetForContinue(task *trainjobv1alpha1.TrainTask, condReason, condMsg string) {
 	task.Status.RestartCount = 0
 	task.Status.PreemptionCount = 0
 	task.Status.ExcludedNodes = nil
 	task.Status.Round = max(task.Status.Round, 0) + 1
 	task.Status.StartedRound = 0
 	task.Status.Workers = nil
-	task.Status.Phase = trainpilotv1alpha1.PhaseQueued
+	task.Status.Phase = trainjobv1alpha1.PhaseQueued
 	task.Status.Reason = ""
 	task.Status.StartingStep = ""
 	task.Status.Message = "排队中"
@@ -1103,7 +1103,7 @@ func (r *TrainTaskReconciler) resetForContinue(task *trainpilotv1alpha1.TrainTas
 	r.setCondition(task, ConditionStopped, metav1.ConditionFalse, condReason, condMsg)
 }
 
-func (r *TrainTaskReconciler) setCondition(task *trainpilotv1alpha1.TrainTask, condType string,
+func (r *TrainTaskReconciler) setCondition(task *trainjobv1alpha1.TrainTask, condType string,
 	status metav1.ConditionStatus, reason, message string) {
 	meta.SetStatusCondition(&task.Status.Conditions, metav1.Condition{
 		Type:               condType,
@@ -1115,7 +1115,7 @@ func (r *TrainTaskReconciler) setCondition(task *trainpilotv1alpha1.TrainTask, c
 	})
 }
 
-func (r *TrainTaskReconciler) event(task *trainpilotv1alpha1.TrainTask, eventType, reason, message string) {
+func (r *TrainTaskReconciler) event(task *trainjobv1alpha1.TrainTask, eventType, reason, message string) {
 	if r.Recorder == nil {
 		return
 	}
@@ -1136,7 +1136,7 @@ func timePtr(t time.Time) *metav1.Time {
 
 // equalStatus compares the fields this controller owns, ignoring LastTransitionTime
 // churn caused by re-evaluation of unchanged conditions.
-func equalStatus(a, b *trainpilotv1alpha1.TrainTaskStatus) bool {
+func equalStatus(a, b *trainjobv1alpha1.TrainTaskStatus) bool {
 	ac := append([]metav1.Condition{}, a.Conditions...)
 	bc := append([]metav1.Condition{}, b.Conditions...)
 	for i := range ac {
@@ -1146,11 +1146,11 @@ func equalStatus(a, b *trainpilotv1alpha1.TrainTaskStatus) bool {
 		bc[i].LastTransitionTime = metav1.Time{}
 	}
 	aa, _ := json.Marshal(struct {
-		S    trainpilotv1alpha1.TrainTaskStatus
+		S    trainjobv1alpha1.TrainTaskStatus
 		Cond []metav1.Condition
 	}{*a, ac})
 	bb, _ := json.Marshal(struct {
-		S    trainpilotv1alpha1.TrainTaskStatus
+		S    trainjobv1alpha1.TrainTaskStatus
 		Cond []metav1.Condition
 	}{*b, bc})
 	return string(aa) == string(bb)
@@ -1159,10 +1159,10 @@ func equalStatus(a, b *trainpilotv1alpha1.TrainTaskStatus) bool {
 // SetupWithManager sets up the controller with the Manager.
 func (r *TrainTaskReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.Recorder == nil {
-		r.Recorder = mgr.GetEventRecorder("trainpilot")
+		r.Recorder = mgr.GetEventRecorder("trainjob")
 	}
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&trainpilotv1alpha1.TrainTask{}).
+		For(&trainjobv1alpha1.TrainTask{}).
 		Owns(&trainerv1alpha1.TrainJob{}).
 		Owns(&trainerv1alpha1.TrainingRuntime{}).
 		Watches(&jobsetv1alpha2.JobSet{}, handler.EnqueueRequestsFromMapFunc(r.mapJobSetToTask)).
@@ -1185,7 +1185,7 @@ func (r *TrainTaskReconciler) mapJobSetToTask(ctx context.Context, obj client.Ob
 	return nil
 }
 
-// mapPodToTask maps a worker Pod managed by TrainPilot back to its TrainTask.
+// mapPodToTask maps a worker Pod managed by TrainJob back to its TrainTask.
 func (r *TrainTaskReconciler) mapPodToTask(_ context.Context, obj client.Object) []reconcile.Request {
 	labels := obj.GetLabels()
 	if taskName, ok := labels[taskLabel]; ok && taskName != "" {

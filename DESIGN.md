@@ -467,7 +467,7 @@ Cards are rectangles at 12–16px radius; marketing buttons and category tabs ar
 - Don't add a second decorative system — the mesh gradient is the only flourish; everything else is ink on white.
 - Don't loosen the display tracking — large Geist headings carry tight negative letter-spacing by design.
 
-## TrainPilot theme
+## TrainJob theme
 
 The operator dashboard is an operations surface, not a marketing page: keep the
 Geist black-on-near-white base and spend color only on state.

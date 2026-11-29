@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package metrics registers Prometheus metrics for TrainPilot.
+// Package metrics registers Prometheus metrics for TrainJob.
 package metrics
 
 import (
@@ -26,19 +26,19 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 
-	trainpilotv1alpha1 "github.com/wutz/trainpilot/api/v1alpha1"
+	trainjobv1alpha1 "github.com/scclabs/trainjob/api/v1alpha1"
 )
 
 var (
 	// RoundTerminationsTotal counts ended rounds by end reason.
 	RoundTerminationsTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
-		Name: "trainpilot_round_terminations_total",
+		Name: "trainjob_round_terminations_total",
 		Help: "Total number of ended training rounds partitioned by end reason.",
 	}, []string{"reason"})
 
 	// TaskTerminalTotal counts terminal transitions by phase and reason.
 	TaskTerminalTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
-		Name: "trainpilot_task_terminal_total",
+		Name: "trainjob_task_terminal_total",
 		Help: "Total number of TrainTasks entering a terminal phase.",
 	}, []string{"phase", "reason"})
 
@@ -56,15 +56,15 @@ func Register(reader client.Reader) {
 	})
 }
 
-var allPhases = []trainpilotv1alpha1.TrainTaskPhase{
-	trainpilotv1alpha1.PhaseQueued,
-	trainpilotv1alpha1.PhaseStarting,
-	trainpilotv1alpha1.PhaseRunning,
-	trainpilotv1alpha1.PhaseRecovering,
-	trainpilotv1alpha1.PhaseSucceeded,
-	trainpilotv1alpha1.PhaseFailed,
-	trainpilotv1alpha1.PhaseStopped,
-	trainpilotv1alpha1.PhaseInterrupted,
+var allPhases = []trainjobv1alpha1.TrainTaskPhase{
+	trainjobv1alpha1.PhaseQueued,
+	trainjobv1alpha1.PhaseStarting,
+	trainjobv1alpha1.PhaseRunning,
+	trainjobv1alpha1.PhaseRecovering,
+	trainjobv1alpha1.PhaseSucceeded,
+	trainjobv1alpha1.PhaseFailed,
+	trainjobv1alpha1.PhaseStopped,
+	trainjobv1alpha1.PhaseInterrupted,
 }
 
 // TaskCollector emits point-in-time gauges from the manager's informer cache.
@@ -74,27 +74,27 @@ type TaskCollector struct {
 
 var (
 	tasksDesc = prometheus.NewDesc(
-		"trainpilot_tasks",
+		"trainjob_tasks",
 		"Current number of TrainTasks by lifecycle phase.",
 		[]string{"phase"}, nil,
 	)
 	activeGPUsDesc = prometheus.NewDesc(
-		"trainpilot_active_gpus",
+		"trainjob_active_gpus",
 		"Total GPUs allocated to currently Running TrainTasks.",
 		nil, nil,
 	)
 	excludedNodesDesc = prometheus.NewDesc(
-		"trainpilot_excluded_nodes",
+		"trainjob_excluded_nodes",
 		"Number of nodes currently excluded by non-terminal TrainTasks.",
 		nil, nil,
 	)
 	meteredSecondsDesc = prometheus.NewDesc(
-		"trainpilot_task_metered_seconds",
+		"trainjob_task_metered_seconds",
 		"Accumulated metered seconds for a TrainTask run.",
 		[]string{"namespace", "name", "run_id"}, nil,
 	)
 	meteredGPUSecondsDesc = prometheus.NewDesc(
-		"trainpilot_task_metered_gpu_seconds",
+		"trainjob_task_metered_gpu_seconds",
 		"Accumulated metered GPU-seconds for a TrainTask run.",
 		[]string{"namespace", "name", "run_id"}, nil,
 	)
@@ -111,12 +111,12 @@ func (c *TaskCollector) Describe(ch chan<- *prometheus.Desc) {
 
 // Collect implements prometheus.Collector.
 func (c *TaskCollector) Collect(ch chan<- prometheus.Metric) {
-	var list trainpilotv1alpha1.TrainTaskList
+	var list trainjobv1alpha1.TrainTaskList
 	if err := c.reader.List(context.Background(), &list); err != nil {
 		return
 	}
 
-	phaseCounts := make(map[trainpilotv1alpha1.TrainTaskPhase]float64, len(allPhases))
+	phaseCounts := make(map[trainjobv1alpha1.TrainTaskPhase]float64, len(allPhases))
 	var activeGPUs float64
 	var excludedNodes float64
 
@@ -124,10 +124,10 @@ func (c *TaskCollector) Collect(ch chan<- prometheus.Metric) {
 		t := &list.Items[i]
 		phase := t.Status.Phase
 		if phase == "" {
-			phase = trainpilotv1alpha1.PhaseQueued
+			phase = trainjobv1alpha1.PhaseQueued
 		}
 		phaseCounts[phase]++
-		if phase == trainpilotv1alpha1.PhaseRunning {
+		if phase == trainjobv1alpha1.PhaseRunning {
 			activeGPUs += float64(t.Spec.Workers * t.Spec.Resources.GPUsPerWorker)
 		}
 		if !phase.IsTerminal() {

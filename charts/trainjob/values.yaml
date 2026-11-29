@@ -2,7 +2,7 @@ nameOverride: ""
 fullnameOverride: ""
 
 image:
-  repository: ghcr.io/wutz/trainpilot
+  repository: ghcr.io/scclabs/trainjob
   # Defaults to the chart appVersion when empty.
   tag: ""
   pullPolicy: IfNotPresent
@@ -82,11 +82,11 @@ ingress:
   className: nginx
   annotations:
     nginx.ingress.kubernetes.io/proxy-body-size: 10m
-  host: trainpilot.wutz.dev
+  host: trainjob.scclabs.dev
   path: /
   tls:
     enabled: true
-    secretName: trainpilot-tls
+    secretName: trainjob-tls
     # cert-manager issuer for the ingress certificate.
     issuerRef:
       name: selfsigned-cluster-issuer
