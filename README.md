@@ -37,6 +37,9 @@ Operator 自己渲染每一轮的 `TrainingRuntime`（而不是复用它人写�
 | `/dev/shm` 为内存的 50% | `--shared-memory-ratio`（默认 0.5），Memory emptyDir 挂到 `/dev/shm` |
 | 多机 + 8 卡自动 RoCE | worker>1 且每 worker ≥8 卡时自动 `hostNetwork` + `rdma/hca`（可通过 `spec.rdma` 与 `--rdma-resource-name`/`--rdma-per-worker` 覆盖） |
 | Pod 配置与清理 | 支持 `workingDir`、`imagePullSecrets`、`envFrom`、`masterPort`、`terminationGracePeriodSeconds`、`ttlSecondsAfterFinished` |
+| Workspace 与规格联动 | 支持 `spec.instanceType` 注入 `workspace.wutz.dev/instance-type` 并透传 `workspace.wutz.dev/*` 与 `kueue.x-k8s.io/*` 元数据 |
+| 批量实验 (`TrainTaskGroup`) | 支持显式 `members` 或 `Grid` / `Random` 超参 `sweep`（上限 256 组），支持 `maxParallelism` 并发限流与 `suspend` |
+| 扩展基准测试 (`BenchmarkSuite`) | 依次遍历多节点 `workerCounts` 创建 `TrainTask`、解析 `nccl-tests` / JSON 指标并计算扩展效率 |
 | 观测与指标 | `status.workers[]`、`status.conditions`、K8s Events、`/api/tasks` 看板与 Prometheus 指标（`trainpilot_tasks`、`trainpilot_active_gpus` 等） |
 
 多机时注入的环境变量：`NNODES`、`NODE_RANK`（取自 Job 的 `job-completion-index`）、

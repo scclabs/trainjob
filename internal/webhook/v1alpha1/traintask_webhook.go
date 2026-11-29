@@ -117,6 +117,9 @@ func validateRunIDFrozenFields(oldSpec, newSpec *trainpilotv1alpha1.TrainTaskSpe
 	if oldSpec.GPUType != newSpec.GPUType {
 		errs = append(errs, field.Forbidden(specPath.Child("gpuType"), "gpuType "+msg))
 	}
+	if oldSpec.InstanceType != newSpec.InstanceType {
+		errs = append(errs, field.Forbidden(specPath.Child("instanceType"), "instanceType "+msg))
+	}
 	if oldSpec.WorkingDir != newSpec.WorkingDir {
 		errs = append(errs, field.Forbidden(specPath.Child("workingDir"), "workingDir "+msg))
 	}

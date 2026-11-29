@@ -178,6 +178,12 @@ type TrainTaskSpec struct {
 	// type label configured with --gpu-node-label (e.g. a100, h100).
 	GPUType string `json:"gpuType,omitempty"`
 
+	// InstanceType optionally records or requests a Workspace InstanceType label
+	// (`workspace.wutz.dev/instance-type`) on rendered worker pods.
+	// +optional
+	// +kubebuilder:validation:MaxLength=63
+	InstanceType string `json:"instanceType,omitempty"`
+
 	// WorkingDir sets the container's working directory.
 	WorkingDir string `json:"workingDir,omitempty"`
 

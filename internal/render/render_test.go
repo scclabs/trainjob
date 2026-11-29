@@ -390,3 +390,49 @@ func TestAffinityRoundScopedAndOptionalGPUType(t *testing.T) {
 		t.Fatalf("unexpected NodeAffinity when GPUType and ExcludedNodes are empty: %+v", pod.Affinity.NodeAffinity)
 	}
 }
+
+func TestWorkspaceLabelsAndInstanceTypePropagation(t *testing.T) {
+	const (
+		wsName   = "ws-ai"
+		prioName = "high-prio"
+		instType = "gpu.h100.4x"
+	)
+	tk := task(2, 4)
+	tk.Labels = map[string]string{
+		"workspace.wutz.dev/name": wsName,
+		"unrelated.example/key":   "skip",
+	}
+	tk.Annotations = map[string]string{
+		"kueue.x-k8s.io/workload-priority-class": prioName,
+		"unrelated.example/ann":                  "skip",
+	}
+	tk.Spec.InstanceType = instType
+	tk.Spec.QueueName = "gpu-queue"
+
+	round := Round{RunID: 1, Round: 1}
+	rt := TrainingRuntime(tk, round, Options{})
+	podMeta := rt.Spec.Template.Spec.ReplicatedJobs[0].Template.Spec.Template.ObjectMeta
+	if rt.Labels["workspace.wutz.dev/name"] != wsName || rt.Labels[LabelInstanceType] != instType {
+		t.Fatalf("runtime labels missing workspace/instanceType: %+v", rt.Labels)
+	}
+	if _, ok := rt.Labels["unrelated.example/key"]; ok {
+		t.Fatalf("unexpected unrelated label propagated: %+v", rt.Labels)
+	}
+	if podMeta.Labels[LabelInstanceType] != instType || podMeta.Labels["workspace.wutz.dev/name"] != wsName {
+		t.Fatalf("pod template labels = %+v", podMeta.Labels)
+	}
+	if podMeta.Annotations["kueue.x-k8s.io/workload-priority-class"] != prioName {
+		t.Fatalf("pod annotations = %+v", podMeta.Annotations)
+	}
+	if _, ok := podMeta.Annotations["unrelated.example/ann"]; ok {
+		t.Fatalf("unexpected unrelated annotation: %+v", podMeta.Annotations)
+	}
+
+	tj := TrainJob(tk, round, Options{})
+	if tj.Labels[QueueNameLabel] != "gpu-queue" || tj.Labels[LabelInstanceType] != instType {
+		t.Fatalf("TrainJob labels = %+v", tj.Labels)
+	}
+	if tj.Annotations["kueue.x-k8s.io/workload-priority-class"] != prioName {
+		t.Fatalf("TrainJob annotations = %+v", tj.Annotations)
+	}
+}

@@ -15,6 +15,12 @@ rules:
   - watch
 - apiGroups:
   - ""
+  resources:
+  - pods/log
+  verbs:
+  - get
+- apiGroups:
+  - ""
   - events.k8s.io
   resources:
   - events
@@ -53,6 +59,8 @@ rules:
 - apiGroups:
   - trainpilot.wutz.dev
   resources:
+  - benchmarksuites
+  - traintaskgroups
   - traintasks
   verbs:
   - create
@@ -65,12 +73,16 @@ rules:
 - apiGroups:
   - trainpilot.wutz.dev
   resources:
+  - benchmarksuites/finalizers
+  - traintaskgroups/finalizers
   - traintasks/finalizers
   verbs:
   - update
 - apiGroups:
   - trainpilot.wutz.dev
   resources:
+  - benchmarksuites/status
+  - traintaskgroups/status
   - traintasks/status
   verbs:
   - get
