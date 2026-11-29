@@ -273,16 +273,18 @@ func (r *TrainTaskReconciler) startOrQueue(ctx context.Context, task *trainjobv1
 		return r.maybeCleanupTTL(ctx, task, now), nil
 	}
 
-	// The TrainJob is created suspended when a queue is configured. Kueue
-	// unsuspends it once the queue admits the whole job (gang admission).
-	if err := r.startRound(ctx, task, round); err != nil {
+	// The TrainJob is created suspended when a queue is configured (or a cluster
+	// webhook may suspend it on admission). Inspect the created TrainJob so we
+	// enter Queued whenever Spec.Suspend is true after admission.
+	tj, err := r.startRound(ctx, task, round)
+	if err != nil {
 		return ctrl.Result{}, err
 	}
 	task.Status.StartedRound = round.Round
 
-	// Without a queue there is nothing to wait for: the TrainJob is created
-	// unsuspended and its workers start as soon as the scheduler places them.
-	if render.QueueName(task, r.renderOptions()) == "" {
+	// Without a queue (and when no admission webhook suspended the TrainJob),
+	// workers start as soon as the scheduler places them.
+	if !suspended(tj) {
 		task.Status.Phase = trainjobv1alpha1.PhaseStarting
 		task.Status.QueuedSince = nil
 		task.Status.StartingSince = timePtr(now)
@@ -334,43 +336,44 @@ func (r *TrainTaskReconciler) queueExpired(ctx context.Context, task *trainjobv1
 }
 
 // startRound renders the runtime and TrainJob for the round and creates them.
-func (r *TrainTaskReconciler) startRound(ctx context.Context, task *trainjobv1alpha1.TrainTask, round render.Round) error {
+func (r *TrainTaskReconciler) startRound(ctx context.Context, task *trainjobv1alpha1.TrainTask, round render.Round) (*trainerv1alpha1.TrainJob, error) {
 	opts := r.renderOptions()
 
 	rt := render.TrainingRuntime(task, round, opts)
 	if err := controllerutil.SetControllerReference(task, rt, r.Scheme); err != nil {
-		return err
+		return nil, err
 	}
 	if err := r.Create(ctx, rt); err != nil {
 		if !apierrors.IsAlreadyExists(err) {
-			return fmt.Errorf("create training runtime: %w", err)
+			return nil, fmt.Errorf("create training runtime: %w", err)
 		}
 		var existing trainerv1alpha1.TrainingRuntime
 		if getErr := r.Get(ctx, client.ObjectKeyFromObject(rt), &existing); getErr != nil {
-			return fmt.Errorf("get existing training runtime: %w", getErr)
+			return nil, fmt.Errorf("get existing training runtime: %w", getErr)
 		}
 		if !metav1.IsControlledBy(&existing, task) {
-			return fmt.Errorf("training runtime %s already exists and is not owned by TrainTask %s", rt.Name, task.Name)
+			return nil, fmt.Errorf("training runtime %s already exists and is not owned by TrainTask %s", rt.Name, task.Name)
 		}
 	}
 
 	tj := render.TrainJob(task, round, opts)
 	if err := controllerutil.SetControllerReference(task, tj, r.Scheme); err != nil {
-		return err
+		return nil, err
 	}
 	if err := r.Create(ctx, tj); err != nil {
 		if !apierrors.IsAlreadyExists(err) {
-			return fmt.Errorf("create train job: %w", err)
+			return nil, fmt.Errorf("create train job: %w", err)
 		}
 		var existing trainerv1alpha1.TrainJob
 		if getErr := r.Get(ctx, client.ObjectKeyFromObject(tj), &existing); getErr != nil {
-			return fmt.Errorf("get existing train job: %w", getErr)
+			return nil, fmt.Errorf("get existing train job: %w", getErr)
 		}
 		if !metav1.IsControlledBy(&existing, task) {
-			return fmt.Errorf("train job %s already exists and is not owned by TrainTask %s", tj.Name, task.Name)
+			return nil, fmt.Errorf("train job %s already exists and is not owned by TrainTask %s", tj.Name, task.Name)
 		}
+		return &existing, nil
 	}
-	return nil
+	return tj, nil
 }
 
 // observeRound reads the current round's pods and TrainJob and advances the phase.
