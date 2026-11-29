@@ -1,4 +1,4 @@
-apiVersion: trainpilot.wutz.dev/v1alpha1
+apiVersion: trainjob.scclabs.dev/v1alpha1
 kind: TrainTask
 metadata:
   name: traintask-sample

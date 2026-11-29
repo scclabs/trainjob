@@ -4,9 +4,9 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     controller-gen.kubebuilder.io/version: v0.22.0
-  name: traintaskgroups.trainpilot.wutz.dev
+  name: traintaskgroups.trainjob.scclabs.dev
 spec:
-  group: trainpilot.wutz.dev
+  group: trainjob.scclabs.dev
   names:
     kind: TrainTaskGroup
     listKind: TrainTaskGroupList
@@ -398,7 +398,7 @@ spec:
                         instanceType:
                           description: |-
                             InstanceType optionally records or requests a Workspace InstanceType label
-                            (`workspace.wutz.dev/instance-type`) on rendered worker pods.
+                            (`workspace.scclabs.dev/instance-type`) on rendered worker pods.
                           maxLength: 63
                           type: string
                         masterPort:
@@ -953,7 +953,7 @@ spec:
                   instanceType:
                     description: |-
                       InstanceType optionally records or requests a Workspace InstanceType label
-                      (`workspace.wutz.dev/instance-type`) on rendered worker pods.
+                      (`workspace.scclabs.dev/instance-type`) on rendered worker pods.
                     maxLength: 63
                     type: string
                   masterPort:

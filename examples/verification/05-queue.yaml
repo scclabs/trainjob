@@ -3,7 +3,7 @@
 # 名为 gpu 的 LocalQueue（或把 queueName 改成实际名字）。
 # 期望：配额只够 3 张卡时 verify-queue-1 进入 Running，其余停在 Queued（等待 Kueue 准入）；
 # 删掉 verify-queue-1 腾出配额后，verify-queue-2 被准入并开始。顺序由 Kueue 的 FIFO 决定。
-apiVersion: trainpilot.wutz.dev/v1alpha1
+apiVersion: trainjob.scclabs.dev/v1alpha1
 kind: TrainTask
 metadata:
   name: verify-queue-1
@@ -22,7 +22,7 @@ spec:
       operator: Exists
       effect: NoSchedule
 ---
-apiVersion: trainpilot.wutz.dev/v1alpha1
+apiVersion: trainjob.scclabs.dev/v1alpha1
 kind: TrainTask
 metadata:
   name: verify-queue-2
@@ -41,7 +41,7 @@ spec:
       operator: Exists
       effect: NoSchedule
 ---
-apiVersion: trainpilot.wutz.dev/v1alpha1
+apiVersion: trainjob.scclabs.dev/v1alpha1
 kind: TrainTask
 metadata:
   name: verify-queue-3

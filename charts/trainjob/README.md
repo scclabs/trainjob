@@ -1,19 +1,19 @@
-# TrainPilot Helm chart
+# TrainJob Helm chart
 
-部署 TrainPilot（训练任务 Operator）。依赖集群中已有的 **Kubeflow Trainer v2** 与
+部署 TrainJob（训练任务 Operator）。依赖集群中已有的 **Kubeflow Trainer v2** 与
 **JobSet**；webhook 证书与入口证书默认由 **cert-manager** 签发。
 
 ```bash
-helm install trainpilot oci://ghcr.io/wutz/trainpilot/charts/trainpilot \
-  --namespace trainpilot-system --create-namespace \
-  --set ingress.host=trainpilot.example.com
+helm install trainjob oci://ghcr.io/scclabs/charts/trainjob \
+  --namespace trainjob-system --create-namespace \
+  --set ingress.host=trainjob.example.com
 ```
 
 ## Values
 
 | Key | Type | Default | 说明 |
 | --- | --- | --- | --- |
-| `image.repository` | string | `ghcr.io/wutz/trainpilot` | 控制器镜像 |
+| `image.repository` | string | `ghcr.io/scclabs/trainjob` | 控制器镜像 |
 | `image.tag` | string | `""`（取 appVersion） | 镜像 tag |
 | `replicaCount` | int | `2` | 副本数；leader election 保证只有一个协调器，所有副本都提供看板 |
 | `leaderElection` | bool | `true` | 开启 leader election |
@@ -40,17 +40,17 @@ helm install trainpilot oci://ghcr.io/wutz/trainpilot/charts/trainpilot \
 | `crds.install` | bool | `true` | 随 release 安装/升级 CRD |
 | `ingress.enabled` | bool | `true` | 创建 Ingress |
 | `ingress.className` | string | `nginx` | IngressClass |
-| `ingress.host` | string | `trainpilot.wutz.dev` | 看板域名 |
+| `ingress.host` | string | `trainjob.scclabs.dev` | 看板域名 |
 | `ingress.tls.issuerRef` | object | `selfsigned-cluster-issuer` | Ingress 证书 issuer |
 
 ## 卸载
 
 ```bash
-helm uninstall trainpilot -n trainpilot-system
+helm uninstall trainjob -n trainjob-system
 ```
 
 CRD 带 `helm.sh/resource-policy: keep`，会随 TrainTask 数据保留；确认不再需要时手动删除：
 
 ```bash
-kubectl delete crd traintasks.trainpilot.wutz.dev
+kubectl delete crd traintasks.trainjob.scclabs.dev
 ```

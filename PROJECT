@@ -3,19 +3,19 @@
 # and allow the plugins properly work.
 # More info: https://book.kubebuilder.io/reference/project-config.html
 cliVersion: 4.16.0
-domain: wutz.dev
+domain: scclabs.dev
 layout:
 - go.kubebuilder.io/v4
-projectName: trainpilot
-repo: github.com/wutz/trainpilot
+projectName: trainjob
+repo: github.com/scclabs/trainjob
 resources:
 - api:
     crdVersion: v1
     namespaced: true
   controller: true
-  domain: wutz.dev
-  group: trainpilot
+  domain: scclabs.dev
+  group: trainjob
   kind: TrainTask
-  path: github.com/wutz/trainpilot/api/v1alpha1
+  path: github.com/scclabs/trainjob/api/v1alpha1
   version: v1alpha1
 version: "3"

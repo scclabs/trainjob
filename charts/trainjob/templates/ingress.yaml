@@ -2,10 +2,10 @@
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
-  name: {{ include "trainpilot.fullname" . }}
+  name: {{ include "trainjob.fullname" . }}
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "trainpilot.labels" . | nindent 4 }}
+    {{- include "trainjob.labels" . | nindent 4 }}
   {{- if .Values.ingress.tls.enabled }}
   annotations:
     {{- with .Values.ingress.annotations }}
@@ -37,7 +37,7 @@ spec:
             pathType: Prefix
             backend:
               service:
-                name: {{ include "trainpilot.uiServiceName" . }}
+                name: {{ include "trainjob.uiServiceName" . }}
                 port:
                   number: 80
 {{- end }}

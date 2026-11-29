@@ -38,7 +38,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
-	trainpilotv1alpha1 "github.com/wutz/trainpilot/api/v1alpha1"
+	trainjobv1alpha1 "github.com/scclabs/trainjob/api/v1alpha1"
 )
 
 // envNamePattern is [A-Za-z_][A-Za-z0-9_]*, at most 128 characters.
@@ -53,19 +53,19 @@ var reservedEnv = map[string]bool{
 // TrainTaskWebhook validates TrainTask objects.
 type TrainTaskWebhook struct{}
 
-var _ admission.Validator[*trainpilotv1alpha1.TrainTask] = &TrainTaskWebhook{}
+var _ admission.Validator[*trainjobv1alpha1.TrainTask] = &TrainTaskWebhook{}
 
 var traintasklog = logf.Log.WithName("traintask-webhook")
 
 // SetupTrainTaskWebhookWithManager registers the webhook with the manager.
 func SetupTrainTaskWebhookWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewWebhookManagedBy(mgr, &trainpilotv1alpha1.TrainTask{}).
+	return ctrl.NewWebhookManagedBy(mgr, &trainjobv1alpha1.TrainTask{}).
 		WithValidator(&TrainTaskWebhook{}).
 		Complete()
 }
 
 // ValidateCreate implements webhook.CustomValidator.
-func (w *TrainTaskWebhook) ValidateCreate(_ context.Context, task *trainpilotv1alpha1.TrainTask) (admission.Warnings, error) {
+func (w *TrainTaskWebhook) ValidateCreate(_ context.Context, task *trainjobv1alpha1.TrainTask) (admission.Warnings, error) {
 	traintasklog.V(1).Info("validating create", "name", task.Name)
 	return nil, w.validate(task)
 }
@@ -77,7 +77,7 @@ func (w *TrainTaskWebhook) ValidateCreate(_ context.Context, task *trainpilotv1a
 // allowing lifecycle/tolerance updates (desiredState, suspend, faultTolerance,
 // description, terminationGracePeriodSeconds, ttlSecondsAfterFinished).
 func (w *TrainTaskWebhook) ValidateUpdate(_ context.Context,
-	oldTask, newTask *trainpilotv1alpha1.TrainTask) (admission.Warnings, error) {
+	oldTask, newTask *trainjobv1alpha1.TrainTask) (admission.Warnings, error) {
 	if err := w.validate(newTask); err != nil {
 		return nil, err
 	}
@@ -91,13 +91,13 @@ func (w *TrainTaskWebhook) ValidateUpdate(_ context.Context,
 		errs = append(errs, validateRunIDFrozenFields(&oldTask.Spec, &newTask.Spec)...)
 	}
 	if len(errs) > 0 {
-		return nil, apierrors.NewInvalid(schema.GroupKind{Group: trainpilotv1alpha1.GroupVersion.Group,
+		return nil, apierrors.NewInvalid(schema.GroupKind{Group: trainjobv1alpha1.GroupVersion.Group,
 			Kind: "TrainTask"}, newTask.Name, errs)
 	}
 	return nil, nil
 }
 
-func validateRunIDFrozenFields(oldSpec, newSpec *trainpilotv1alpha1.TrainTaskSpec) field.ErrorList {
+func validateRunIDFrozenFields(oldSpec, newSpec *trainjobv1alpha1.TrainTaskSpec) field.ErrorList {
 	var errs field.ErrorList
 	specPath := field.NewPath("spec")
 	const msg = "can only change with a re-run (increment spec.runID)"
@@ -158,11 +158,11 @@ func validateRunIDFrozenFields(oldSpec, newSpec *trainpilotv1alpha1.TrainTaskSpe
 
 // ValidateDelete implements webhook.CustomValidator.
 func (w *TrainTaskWebhook) ValidateDelete(_ context.Context,
-	_ *trainpilotv1alpha1.TrainTask) (admission.Warnings, error) {
+	_ *trainjobv1alpha1.TrainTask) (admission.Warnings, error) {
 	return nil, nil
 }
 
-func (w *TrainTaskWebhook) validate(task *trainpilotv1alpha1.TrainTask) error {
+func (w *TrainTaskWebhook) validate(task *trainjobv1alpha1.TrainTask) error {
 	var errs field.ErrorList
 	spec := &task.Spec
 
@@ -178,7 +178,7 @@ func (w *TrainTaskWebhook) validate(task *trainpilotv1alpha1.TrainTask) error {
 	errs = append(errs, validateEnvFrom(spec.EnvFrom)...)
 	errs = append(errs, validateMounts(spec.SharedStorage, nil, field.NewPath("spec", "sharedStorage"))...)
 	if spec.PublicData != nil {
-		errs = append(errs, validateMounts([]trainpilotv1alpha1.StorageMount{*spec.PublicData},
+		errs = append(errs, validateMounts([]trainjobv1alpha1.StorageMount{*spec.PublicData},
 			spec.SharedStorage, field.NewPath("spec", "publicData"))...)
 	}
 
@@ -190,14 +190,14 @@ func (w *TrainTaskWebhook) validate(task *trainpilotv1alpha1.TrainTask) error {
 
 	if len(errs) > 0 {
 		return apierrors.NewInvalid(schema.GroupKind{
-			Group: trainpilotv1alpha1.GroupVersion.Group,
+			Group: trainjobv1alpha1.GroupVersion.Group,
 			Kind:  "TrainTask",
 		}, task.Name, errs)
 	}
 	return nil
 }
 
-func validateResources(res trainpilotv1alpha1.WorkerResources) field.ErrorList {
+func validateResources(res trainjobv1alpha1.WorkerResources) field.ErrorList {
 	var errs field.ErrorList
 	resPath := field.NewPath("spec", "resources")
 	if res.CPU != "" {
@@ -273,7 +273,7 @@ func validateEnvFrom(envFrom []corev1.EnvFromSource) field.ErrorList {
 
 // validateMounts checks absolute path, no spaces, no "..", not "/",
 // no overlap with /dev/shm, and no overlap with the other list.
-func validateMounts(list []trainpilotv1alpha1.StorageMount, others []trainpilotv1alpha1.StorageMount,
+func validateMounts(list []trainjobv1alpha1.StorageMount, others []trainjobv1alpha1.StorageMount,
 	path *field.Path) field.ErrorList {
 	var errs field.ErrorList
 	for i, m := range list {

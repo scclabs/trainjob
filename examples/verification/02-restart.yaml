@@ -1,7 +1,7 @@
 # 自动重启：第一次运行失败，第二轮成功。
 # 期望：restartCount 从 1 涨到 1（本轮成功不再计），runID 保持 1，round 递增，
 # 中间经过 Recovering；segments 里保留失败轮次的段落。
-apiVersion: trainpilot.wutz.dev/v1alpha1
+apiVersion: trainjob.scclabs.dev/v1alpha1
 kind: TrainTask
 metadata:
   name: verify-restart

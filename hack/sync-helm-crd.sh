@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-dst="charts/trainpilot/templates/crd.yaml"
+dst="charts/trainjob/templates/crd.yaml"
 crds=(
-  "config/crd/bases/trainpilot.wutz.dev_traintasks.yaml:traintasks.trainpilot.wutz.dev"
-  "config/crd/bases/trainpilot.wutz.dev_traintaskgroups.yaml:traintaskgroups.trainpilot.wutz.dev"
-  "config/crd/bases/trainpilot.wutz.dev_benchmarksuites.yaml:benchmarksuites.trainpilot.wutz.dev"
+  "config/crd/bases/trainjob.scclabs.dev_traintasks.yaml:traintasks.trainjob.scclabs.dev"
+  "config/crd/bases/trainjob.scclabs.dev_traintaskgroups.yaml:traintaskgroups.trainjob.scclabs.dev"
+  "config/crd/bases/trainjob.scclabs.dev_benchmarksuites.yaml:benchmarksuites.trainjob.scclabs.dev"
 )
 
 {
@@ -26,8 +26,8 @@ kind: CustomResourceDefinition
 metadata:
   name: ${crd_name}
   labels:
-    app.kubernetes.io/name: trainpilot
-    app.kubernetes.io/part-of: trainpilot
+    app.kubernetes.io/name: trainjob
+    app.kubernetes.io/part-of: trainjob
   annotations:
     controller-gen.kubebuilder.io/version: ${ver}
     {{- if .Values.crds.keep }}

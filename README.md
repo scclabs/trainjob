@@ -1,11 +1,11 @@
-# TrainPilot
+# TrainJob
 
-训练任务 Operator。TrainPilot 以 **Kubeflow Trainer v2** 为执行底座，把整任务排队与成组
+训练任务 Operator。TrainJob 以 **Kubeflow Trainer v2** 为执行底座，把整任务排队与成组
 调度交给 **Kueue**，在两者之上补齐训练平台需要的语义：自动重启与抢占重排、节点隔离、
 按运行段落计量、最长运行时长、停止/继续/重跑，以及一个只读看板。
 
 ```text
-TrainTask (trainpilot.wutz.dev/v1alpha1)
+TrainTask (trainjob.scclabs.dev/v1alpha1)
    │  本仓库的 operator：预算 / 计量 / 生命周期；TrainJob 打队列标签并以 suspend 创建
    ▼
 TrainingRuntime + TrainJob  (trainer.kubeflow.org/v1alpha1)
@@ -33,14 +33,14 @@ Operator 自己渲染每一轮的 `TrainingRuntime`（而不是复用它人写�
 | 启动失败判定 | 镜像拉取/配置错误 + 准入后 15 分钟启动超时（排队时长不计入），均计入重启预算 |
 | 按段落计量 | `status.segments[]`：从所有 worker Running 到本轮结束，记录该段时长与节点/GPU 数，并汇总 `meteredSeconds` 与 `meteredGPUSeconds` |
 | 最长运行时长（1–720h，默认 168h） | 按**计量时长**累计判定，超时 `Failed/MaxRuntimeExceeded` |
-| 停止 / 继续 / 重跑 | `spec.desiredState`，或注解 `trainpilot.wutz.dev/action=stop\|continue\|rerun=<id>` |
+| 停止 / 继续 / 重跑 | `spec.desiredState`，或注解 `trainjob.scclabs.dev/action=stop\|continue\|rerun=<id>` |
 | `/dev/shm` 为内存的 50% | `--shared-memory-ratio`（默认 0.5），Memory emptyDir 挂到 `/dev/shm` |
 | 多机 + 8 卡自动 RoCE | worker>1 且每 worker ≥8 卡时自动 `hostNetwork` + `rdma/hca`（可通过 `spec.rdma` 与 `--rdma-resource-name`/`--rdma-per-worker` 覆盖） |
 | Pod 配置与清理 | 支持 `workingDir`、`imagePullSecrets`、`envFrom`、`masterPort`、`terminationGracePeriodSeconds`、`ttlSecondsAfterFinished` |
-| Workspace 与规格联动 | 支持 `spec.instanceType` 注入 `workspace.wutz.dev/instance-type` 并透传 `workspace.wutz.dev/*` 与 `kueue.x-k8s.io/*` 元数据 |
+| Workspace 与规格联动 | 支持 `spec.instanceType` 注入 `workspace.scclabs.dev/instance-type` 并透传 `workspace.scclabs.dev/*` 与 `kueue.x-k8s.io/*` 元数据 |
 | 批量实验 (`TrainTaskGroup`) | 支持显式 `members` 或 `Grid` / `Random` 超参 `sweep`（上限 256 组），支持 `maxParallelism` 并发限流与 `suspend` |
 | 扩展基准测试 (`BenchmarkSuite`) | 依次遍历多节点 `workerCounts` 创建 `TrainTask`、解析 `nccl-tests` / JSON 指标并计算扩展效率 |
-| 观测与指标 | `status.workers[]`、`status.conditions`、K8s Events、`/api/tasks` 看板与 Prometheus 指标（`trainpilot_tasks`、`trainpilot_active_gpus` 等） |
+| 观测与指标 | `status.workers[]`、`status.conditions`、K8s Events、`/api/tasks` 看板与 Prometheus 指标（`trainjob_tasks`、`trainjob_active_gpus` 等） |
 
 多机时注入的环境变量：`NNODES`、`NODE_RANK`（取自 Job 的 `job-completion-index`）、
 `MASTER_ADDR`（`<jobset>-node-0-0.<jobset>`，由 JobSet 的 headless Service 解析）、
@@ -50,9 +50,9 @@ Operator 自己渲染每一轮的 `TrainingRuntime`（而不是复用它人写�
 ## 安装
 
 ```bash
-helm install trainpilot oci://ghcr.io/wutz/trainpilot/charts/trainpilot \
-  --namespace trainpilot-system --create-namespace \
-  --set ingress.host=trainpilot.wutz.dev
+helm install trainjob oci://ghcr.io/scclabs/charts/trainjob \
+  --namespace trainjob-system --create-namespace \
+  --set ingress.host=trainjob.scclabs.dev
 ```
 
 前置条件：集群里装好 **Kubeflow Trainer v2**（提供 `TrainingRuntime` / `TrainJob` CRD）
@@ -64,7 +64,7 @@ helm install trainpilot oci://ghcr.io/wutz/trainpilot/charts/trainpilot \
 
 | Key | 默认值 | 说明 |
 | --- | --- | --- |
-| `image.repository` / `image.tag` | `ghcr.io/wutz/trainpilot` / Chart appVersion | 控制器镜像 |
+| `image.repository` / `image.tag` | `ghcr.io/scclabs/trainjob` / Chart appVersion | 控制器镜像 |
 | `replicaCount` | `2` | 多副本 + leader election，看板由所有副本提供 |
 | `controller.gpuNodeLabel` | `nvidia.com/gpu.product` | GPU 型号所在的节点标签 |
 | `controller.gpuTolerationKeys` | `nvidia.com/gpu` | worker 容忍的污点 key |
@@ -74,7 +74,7 @@ helm install trainpilot oci://ghcr.io/wutz/trainpilot/charts/trainpilot \
 | `controller.defaultMasterPort` | `29500` | 默认 `MASTER_PORT` |
 | `controller.defaultTTLSecondsAfterFinished` | `-1` | 完成后清理底层轮次资源的默认 TTL（秒）；负数禁用 |
 | `webhook.enabled` | `true` | TrainTask 校验（默认 `failurePolicy: Ignore`，不会阻塞创建） |
-| `ingress.host` / `ingress.tls` | `trainpilot.wutz.dev` / 自签 issuer | 看板入口 |
+| `ingress.host` / `ingress.tls` | `trainjob.scclabs.dev` / 自签 issuer | 看板入口 |
 | `crds.install` | `true` | 随 release 安装并升级 CRD |
 
 ### 队列（Kueue）
@@ -106,15 +106,15 @@ spec:
 ## 使用
 
 ```bash
-kubectl create namespace trainpilot-demo
-kubectl apply -n trainpilot-demo -f examples/nccl-single-node.yaml
-kubectl -n trainpilot-demo get traintasks -w
+kubectl create namespace trainjob-demo
+kubectl apply -n trainjob-demo -f examples/nccl-single-node.yaml
+kubectl -n trainjob-demo get traintasks -w
 ```
 
 一个最小任务：
 
 ```yaml
-apiVersion: trainpilot.wutz.dev/v1alpha1
+apiVersion: trainjob.scclabs.dev/v1alpha1
 kind: TrainTask
 metadata:
   name: hello
@@ -128,9 +128,9 @@ spec:
 操作：
 
 ```bash
-kubectl annotate traintask hello trainpilot.wutz.dev/action=stop=$(date +%s)
-kubectl annotate traintask hello trainpilot.wutz.dev/action=continue=$(date +%s)
-kubectl annotate traintask hello trainpilot.wutz.dev/action=rerun=$(date +%s)
+kubectl annotate traintask hello trainjob.scclabs.dev/action=stop=$(date +%s)
+kubectl annotate traintask hello trainjob.scclabs.dev/action=continue=$(date +%s)
+kubectl annotate traintask hello trainjob.scclabs.dev/action=rerun=$(date +%s)
 kubectl -n default patch traintask hello --type=merge -p '{"spec":{"desiredState":"Stopped"}}'
 ```
 
@@ -164,8 +164,8 @@ Queued → Starting → Running → Succeeded
 make manifests generate   # CRD / RBAC / deepcopy
 make test                 # 单元测试（fake client，不需要 etcd）
 make run                  # 用当前 kubeconfig 跑在本机
-make docker-buildx IMG=ghcr.io/<owner>/trainpilot:dev PLATFORMS=linux/amd64,linux/arm64
-helm template tp charts/trainpilot --namespace trainpilot-system
+make docker-buildx IMG=ghcr.io/<owner>/trainjob:dev PLATFORMS=linux/amd64,linux/arm64
+helm template tp charts/trainjob --namespace trainjob-system
 ```
 
 测试分两层：`internal/render` 校验渲染出的 pod/runtime 规格（RDMA、`/dev/shm`、环境变量、

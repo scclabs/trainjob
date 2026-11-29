@@ -2,9 +2,9 @@
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: {{ printf "%s-manager" (include "trainpilot.fullname" .) | trunc 63 | trimSuffix "-" }}
+  name: {{ printf "%s-manager" (include "trainjob.fullname" .) | trunc 63 | trimSuffix "-" }}
   labels:
-    {{- include "trainpilot.labels" . | nindent 4 }}
+    {{- include "trainjob.labels" . | nindent 4 }}
 rules:
   - apiGroups: ["", "events.k8s.io"]
     resources: ["events"]
@@ -24,38 +24,38 @@ rules:
   - apiGroups: ["trainer.kubeflow.org"]
     resources: ["trainingruntimes", "trainjobs"]
     verbs: ["create", "delete", "get", "list", "patch", "update", "watch"]
-  - apiGroups: ["trainpilot.wutz.dev"]
+  - apiGroups: ["trainjob.scclabs.dev"]
     resources: ["traintasks", "traintaskgroups", "benchmarksuites"]
     verbs: ["create", "delete", "get", "list", "patch", "update", "watch"]
-  - apiGroups: ["trainpilot.wutz.dev"]
+  - apiGroups: ["trainjob.scclabs.dev"]
     resources: ["traintasks/finalizers", "traintaskgroups/finalizers", "benchmarksuites/finalizers"]
     verbs: ["update"]
-  - apiGroups: ["trainpilot.wutz.dev"]
+  - apiGroups: ["trainjob.scclabs.dev"]
     resources: ["traintasks/status", "traintaskgroups/status", "benchmarksuites/status"]
     verbs: ["get", "patch", "update"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: {{ printf "%s-manager" (include "trainpilot.fullname" .) | trunc 63 | trimSuffix "-" }}
+  name: {{ printf "%s-manager" (include "trainjob.fullname" .) | trunc 63 | trimSuffix "-" }}
   labels:
-    {{- include "trainpilot.labels" . | nindent 4 }}
+    {{- include "trainjob.labels" . | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: {{ printf "%s-manager" (include "trainpilot.fullname" .) | trunc 63 | trimSuffix "-" }}
+  name: {{ printf "%s-manager" (include "trainjob.fullname" .) | trunc 63 | trimSuffix "-" }}
 subjects:
   - kind: ServiceAccount
-    name: {{ include "trainpilot.serviceAccountName" . }}
+    name: {{ include "trainjob.serviceAccountName" . }}
     namespace: {{ .Release.Namespace }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  name: {{ printf "%s-leader-election" (include "trainpilot.fullname" .) | trunc 63 | trimSuffix "-" }}
+  name: {{ printf "%s-leader-election" (include "trainjob.fullname" .) | trunc 63 | trimSuffix "-" }}
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "trainpilot.labels" . | nindent 4 }}
+    {{- include "trainjob.labels" . | nindent 4 }}
 rules:
   - apiGroups: [""]
     resources: ["configmaps"]
@@ -70,16 +70,16 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: {{ printf "%s-leader-election" (include "trainpilot.fullname" .) | trunc 63 | trimSuffix "-" }}
+  name: {{ printf "%s-leader-election" (include "trainjob.fullname" .) | trunc 63 | trimSuffix "-" }}
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "trainpilot.labels" . | nindent 4 }}
+    {{- include "trainjob.labels" . | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
-  name: {{ printf "%s-leader-election" (include "trainpilot.fullname" .) | trunc 63 | trimSuffix "-" }}
+  name: {{ printf "%s-leader-election" (include "trainjob.fullname" .) | trunc 63 | trimSuffix "-" }}
 subjects:
   - kind: ServiceAccount
-    name: {{ include "trainpilot.serviceAccountName" . }}
+    name: {{ include "trainjob.serviceAccountName" . }}
     namespace: {{ .Release.Namespace }}
 {{- end }}

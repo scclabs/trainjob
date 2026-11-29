@@ -25,7 +25,7 @@ import (
 	trainerv1alpha1 "github.com/kubeflow/trainer/v2/pkg/apis/trainer/v1alpha1"
 	jobsetv1alpha2 "sigs.k8s.io/jobset/api/jobset/v1alpha2"
 
-	trainpilotv1alpha1 "github.com/wutz/trainpilot/api/v1alpha1"
+	trainjobv1alpha1 "github.com/scclabs/trainjob/api/v1alpha1"
 )
 
 // The controller registers watches on TrainTask, TrainJob, TrainingRuntime and
@@ -35,7 +35,7 @@ func TestManagerSchemeCoversWatchedTypes(t *testing.T) {
 	for _, obj := range []runtime.Object{
 		&corev1.Node{},
 		&corev1.Pod{},
-		&trainpilotv1alpha1.TrainTask{},
+		&trainjobv1alpha1.TrainTask{},
 		&trainerv1alpha1.TrainJob{},
 		&trainerv1alpha1.TrainingRuntime{},
 		&jobsetv1alpha2.JobSet{},

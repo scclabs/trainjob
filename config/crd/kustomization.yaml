@@ -2,9 +2,9 @@
 # since it depends on service name and namespace that are out of this kustomize package.
 # It should be run by config/default
 resources:
-- bases/trainpilot.wutz.dev_traintasks.yaml
-- bases/trainpilot.wutz.dev_traintaskgroups.yaml
-- bases/trainpilot.wutz.dev_benchmarksuites.yaml
+- bases/trainjob.scclabs.dev_traintasks.yaml
+- bases/trainjob.scclabs.dev_traintaskgroups.yaml
+- bases/trainjob.scclabs.dev_benchmarksuites.yaml
 # +kubebuilder:scaffold:crdkustomizeresource
 
 patches:

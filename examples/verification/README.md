@@ -1,9 +1,9 @@
 # 验收场景
 
-按顺序在 `trainpilot-demo` 命名空间执行，每条后面是对应的期望结果。
+按顺序在 `trainjob-demo` 命名空间执行，每条后面是对应的期望结果。
 
 ```bash
-NS=trainpilot-demo
+NS=trainjob-demo
 kubectl apply -n $NS -f examples/verification/01-basic.yaml
 kubectl -n $NS get traintask verify-basic -w
 ```
@@ -21,14 +21,14 @@ kubectl -n $NS get traintask verify-basic -w
 停止 / 继续 / 重跑：
 
 ```bash
-kubectl annotate traintask verify-basic trainpilot.wutz.dev/action=stop=$(date +%s)
-kubectl annotate traintask verify-basic trainpilot.wutz.dev/action=continue=$(date +%s)
-kubectl annotate traintask verify-basic trainpilot.wutz.dev/action=rerun=$(date +%s)
+kubectl annotate traintask verify-basic trainjob.scclabs.dev/action=stop=$(date +%s)
+kubectl annotate traintask verify-basic trainjob.scclabs.dev/action=continue=$(date +%s)
+kubectl annotate traintask verify-basic trainjob.scclabs.dev/action=rerun=$(date +%s)
 ```
 
 抢占重排（operator 侧回收当前轮）：
 
 ```bash
-kubectl -n $NS delete trainjob -l trainpilot.wutz.dev/task=verify-basic
+kubectl -n $NS delete trainjob -l trainjob.scclabs.dev/task=verify-basic
 # 期望：phase=Recovering，preemptionCount+1，随后进入下一轮，runID 不变
 ```

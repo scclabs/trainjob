@@ -179,7 +179,7 @@ type TrainTaskSpec struct {
 	GPUType string `json:"gpuType,omitempty"`
 
 	// InstanceType optionally records or requests a Workspace InstanceType label
-	// (`workspace.wutz.dev/instance-type`) on rendered worker pods.
+	// (`workspace.scclabs.dev/instance-type`) on rendered worker pods.
 	// +optional
 	// +kubebuilder:validation:MaxLength=63
 	InstanceType string `json:"instanceType,omitempty"`

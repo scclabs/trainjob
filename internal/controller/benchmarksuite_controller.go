@@ -34,14 +34,14 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
-	trainpilotv1alpha1 "github.com/wutz/trainpilot/api/v1alpha1"
-	"github.com/wutz/trainpilot/internal/render"
-	"github.com/wutz/trainpilot/pkg/benchmark"
+	trainjobv1alpha1 "github.com/scclabs/trainjob/api/v1alpha1"
+	"github.com/scclabs/trainjob/internal/render"
+	"github.com/scclabs/trainjob/pkg/benchmark"
 )
 
 const (
 	// BenchmarkSuiteLabel marks child TrainTasks owned by a BenchmarkSuite.
-	BenchmarkSuiteLabel = "trainpilot.wutz.dev/benchmark-suite"
+	BenchmarkSuiteLabel = "trainjob.scclabs.dev/benchmark-suite"
 
 	condBenchmarkReady = "Ready"
 )
@@ -56,16 +56,16 @@ type BenchmarkSuiteReconciler struct {
 	LogReader PodLogReader
 }
 
-// +kubebuilder:rbac:groups=trainpilot.wutz.dev,resources=benchmarksuites,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=trainpilot.wutz.dev,resources=benchmarksuites/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=trainpilot.wutz.dev,resources=benchmarksuites/finalizers,verbs=update
+// +kubebuilder:rbac:groups=trainjob.scclabs.dev,resources=benchmarksuites,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=trainjob.scclabs.dev,resources=benchmarksuites/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=trainjob.scclabs.dev,resources=benchmarksuites/finalizers,verbs=update
 // +kubebuilder:rbac:groups="",resources=pods/log,verbs=get
 
 // Reconcile steps sequentially through sorted WorkerCounts and records scaling efficiency.
 func (r *BenchmarkSuiteReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
 
-	var suite trainpilotv1alpha1.BenchmarkSuite
+	var suite trainjobv1alpha1.BenchmarkSuite
 	if err := r.Get(ctx, req.NamespacedName, &suite); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
@@ -78,7 +78,7 @@ func (r *BenchmarkSuiteReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 
 	counts := sortedUniqueCounts(suite.Spec.WorkerCounts)
 	if len(counts) == 0 {
-		suite.Status.Phase = trainpilotv1alpha1.BenchmarkPhaseFailed
+		suite.Status.Phase = trainjobv1alpha1.BenchmarkPhaseFailed
 		meta.SetStatusCondition(&suite.Status.Conditions, metav1.Condition{
 			Type:               condBenchmarkReady,
 			Status:             metav1.ConditionFalse,
@@ -93,7 +93,7 @@ func (r *BenchmarkSuiteReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		if err := r.pauseActiveStep(ctx, &suite, counts); err != nil {
 			return ctrl.Result{}, err
 		}
-		suite.Status.Phase = trainpilotv1alpha1.BenchmarkPhaseSuspended
+		suite.Status.Phase = trainjobv1alpha1.BenchmarkPhaseSuspended
 		meta.SetStatusCondition(&suite.Status.Conditions, metav1.Condition{
 			Type:               condBenchmarkReady,
 			Status:             metav1.ConditionFalse,
@@ -104,12 +104,12 @@ func (r *BenchmarkSuiteReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, r.updateSuiteStatus(ctx, origStatus, &suite)
 	}
 
-	if suite.Status.Phase == trainpilotv1alpha1.BenchmarkPhaseFailed ||
-		suite.Status.Phase == trainpilotv1alpha1.BenchmarkPhaseSucceeded {
+	if suite.Status.Phase == trainjobv1alpha1.BenchmarkPhaseFailed ||
+		suite.Status.Phase == trainjobv1alpha1.BenchmarkPhaseSucceeded {
 		return ctrl.Result{}, nil
 	}
 
-	recorded := make(map[int32]trainpilotv1alpha1.BenchmarkScaleResult, len(suite.Status.Results))
+	recorded := make(map[int32]trainjobv1alpha1.BenchmarkScaleResult, len(suite.Status.Results))
 	for _, res := range suite.Status.Results {
 		recorded[res.Workers] = res
 	}
@@ -123,7 +123,7 @@ func (r *BenchmarkSuiteReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	}
 	if nextIdx < 0 {
 		suite.Status.CurrentWorkers = 0
-		suite.Status.Phase = trainpilotv1alpha1.BenchmarkPhaseSucceeded
+		suite.Status.Phase = trainjobv1alpha1.BenchmarkPhaseSucceeded
 		meta.SetStatusCondition(&suite.Status.Conditions, metav1.Condition{
 			Type:               condBenchmarkReady,
 			Status:             metav1.ConditionTrue,
@@ -138,7 +138,7 @@ func (r *BenchmarkSuiteReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	suite.Status.CurrentWorkers = targetWorkers
 	taskName := benchmark.StepTaskName(suite.Name, targetWorkers)
 
-	var child trainpilotv1alpha1.TrainTask
+	var child trainjobv1alpha1.TrainTask
 	err := r.Get(ctx, types.NamespacedName{Namespace: suite.Namespace, Name: taskName}, &child)
 	if apierrors.IsNotFound(err) {
 		desired := buildStepTrainTask(&suite, targetWorkers, taskName)
@@ -149,7 +149,7 @@ func (r *BenchmarkSuiteReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 			return ctrl.Result{}, err
 		}
 		logger.V(1).Info("Created benchmark step task", "suite", suite.Name, "workers", targetWorkers)
-		suite.Status.Phase = trainpilotv1alpha1.BenchmarkPhaseRunning
+		suite.Status.Phase = trainjobv1alpha1.BenchmarkPhaseRunning
 		meta.SetStatusCondition(&suite.Status.Conditions, metav1.Condition{
 			Type:               condBenchmarkReady,
 			Status:             metav1.ConditionFalse,
@@ -163,26 +163,26 @@ func (r *BenchmarkSuiteReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, err
 	}
 
-	if child.Status.Phase == trainpilotv1alpha1.PhaseStopped && child.Spec.DesiredState == trainpilotv1alpha1.DesiredStateStopped {
+	if child.Status.Phase == trainjobv1alpha1.PhaseStopped && child.Spec.DesiredState == trainjobv1alpha1.DesiredStateStopped {
 		applyRunControl(&child.Spec, true)
 		if err := r.Update(ctx, &child); err != nil {
 			return ctrl.Result{}, err
 		}
-		suite.Status.Phase = trainpilotv1alpha1.BenchmarkPhaseRunning
+		suite.Status.Phase = trainjobv1alpha1.BenchmarkPhaseRunning
 		return ctrl.Result{}, r.updateSuiteStatus(ctx, origStatus, &suite)
 	}
 
 	if !child.Status.Phase.IsTerminal() {
-		suite.Status.Phase = trainpilotv1alpha1.BenchmarkPhaseRunning
+		suite.Status.Phase = trainjobv1alpha1.BenchmarkPhaseRunning
 		return ctrl.Result{}, r.updateSuiteStatus(ctx, origStatus, &suite)
 	}
 
-	stepResult := trainpilotv1alpha1.BenchmarkScaleResult{
+	stepResult := trainjobv1alpha1.BenchmarkScaleResult{
 		Workers:  targetWorkers,
 		TaskName: taskName,
 		Phase:    child.Status.Phase,
 	}
-	if child.Status.Phase == trainpilotv1alpha1.PhaseSucceeded {
+	if child.Status.Phase == trainjobv1alpha1.PhaseSucceeded {
 		if m := r.readStepMetric(ctx, &child); m != nil {
 			stepResult.Metric = m
 		}
@@ -190,8 +190,8 @@ func (r *BenchmarkSuiteReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	suite.Status.Results = append(suite.Status.Results, stepResult)
 	recomputeBenchmarkAggregates(&suite)
 
-	if child.Status.Phase != trainpilotv1alpha1.PhaseSucceeded {
-		suite.Status.Phase = trainpilotv1alpha1.BenchmarkPhaseFailed
+	if child.Status.Phase != trainjobv1alpha1.PhaseSucceeded {
+		suite.Status.Phase = trainjobv1alpha1.BenchmarkPhaseFailed
 		meta.SetStatusCondition(&suite.Status.Conditions, metav1.Condition{
 			Type:               condBenchmarkReady,
 			Status:             metav1.ConditionFalse,
@@ -204,7 +204,7 @@ func (r *BenchmarkSuiteReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 
 	if nextIdx+1 >= len(counts) {
 		suite.Status.CurrentWorkers = 0
-		suite.Status.Phase = trainpilotv1alpha1.BenchmarkPhaseSucceeded
+		suite.Status.Phase = trainjobv1alpha1.BenchmarkPhaseSucceeded
 		meta.SetStatusCondition(&suite.Status.Conditions, metav1.Condition{
 			Type:               condBenchmarkReady,
 			Status:             metav1.ConditionTrue,
@@ -215,7 +215,7 @@ func (r *BenchmarkSuiteReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, r.updateSuiteStatus(ctx, origStatus, &suite)
 	}
 
-	suite.Status.Phase = trainpilotv1alpha1.BenchmarkPhaseRunning
+	suite.Status.Phase = trainjobv1alpha1.BenchmarkPhaseRunning
 	if err := r.updateSuiteStatus(ctx, origStatus, &suite); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -224,12 +224,12 @@ func (r *BenchmarkSuiteReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 
 func (r *BenchmarkSuiteReconciler) pauseActiveStep(
 	ctx context.Context,
-	suite *trainpilotv1alpha1.BenchmarkSuite,
+	suite *trainjobv1alpha1.BenchmarkSuite,
 	counts []int32,
 ) error {
 	for _, w := range counts {
 		taskName := benchmark.StepTaskName(suite.Name, w)
-		var child trainpilotv1alpha1.TrainTask
+		var child trainjobv1alpha1.TrainTask
 		err := r.Get(ctx, types.NamespacedName{Namespace: suite.Namespace, Name: taskName}, &child)
 		if apierrors.IsNotFound(err) {
 			continue
@@ -249,8 +249,8 @@ func (r *BenchmarkSuiteReconciler) pauseActiveStep(
 
 func (r *BenchmarkSuiteReconciler) readStepMetric(
 	ctx context.Context,
-	task *trainpilotv1alpha1.TrainTask,
-) *trainpilotv1alpha1.BenchmarkMetric {
+	task *trainjobv1alpha1.TrainTask,
+) *trainjobv1alpha1.BenchmarkMetric {
 	if r.LogReader == nil {
 		return nil
 	}
@@ -269,7 +269,7 @@ func (r *BenchmarkSuiteReconciler) readStepMetric(
 	return m
 }
 
-func findRankZeroPodName(ctx context.Context, c client.Reader, task *trainpilotv1alpha1.TrainTask) string {
+func findRankZeroPodName(ctx context.Context, c client.Reader, task *trainjobv1alpha1.TrainTask) string {
 	for _, w := range task.Status.Workers {
 		if w.WorkerIndex == 0 && w.Name != "" {
 			return w.Name
@@ -288,12 +288,12 @@ func findRankZeroPodName(ctx context.Context, c client.Reader, task *trainpilotv
 	return pods.Items[0].Name
 }
 
-func recomputeBenchmarkAggregates(suite *trainpilotv1alpha1.BenchmarkSuite) {
+func recomputeBenchmarkAggregates(suite *trainjobv1alpha1.BenchmarkSuite) {
 	var (
 		hasBaseline bool
 		baseVal     float64
 		baseWorkers int32
-		best        *trainpilotv1alpha1.BenchmarkScaleResult
+		best        *trainjobv1alpha1.BenchmarkScaleResult
 		bestVal     float64
 	)
 	for i := range suite.Status.Results {
@@ -323,10 +323,10 @@ func recomputeBenchmarkAggregates(suite *trainpilotv1alpha1.BenchmarkSuite) {
 }
 
 func buildStepTrainTask(
-	suite *trainpilotv1alpha1.BenchmarkSuite,
+	suite *trainjobv1alpha1.BenchmarkSuite,
 	workers int32,
 	taskName string,
-) *trainpilotv1alpha1.TrainTask {
+) *trainjobv1alpha1.TrainTask {
 	cmd := suite.Spec.Command
 	if len(cmd) == 0 {
 		cmd = benchmark.DefaultCommand()
@@ -346,12 +346,12 @@ func buildStepTrainTask(
 			annotations[k] = v
 		}
 	}
-	return &trainpilotv1alpha1.TrainTask{
+	return &trainjobv1alpha1.TrainTask{
 		Name:        taskName,
 		Namespace:   suite.Namespace,
 		Labels:      labels,
 		Annotations: annotations,
-		Spec: trainpilotv1alpha1.TrainTaskSpec{
+		Spec: trainjobv1alpha1.TrainTaskSpec{
 			Image:         suite.Spec.Image,
 			Command:       slices.Clone(cmd),
 			Workers:       workers,
@@ -374,8 +374,8 @@ func sortedUniqueCounts(in []int32) []int32 {
 
 func (r *BenchmarkSuiteReconciler) updateSuiteStatus(
 	ctx context.Context,
-	orig *trainpilotv1alpha1.BenchmarkSuiteStatus,
-	suite *trainpilotv1alpha1.BenchmarkSuite,
+	orig *trainjobv1alpha1.BenchmarkSuiteStatus,
+	suite *trainjobv1alpha1.BenchmarkSuite,
 ) error {
 	if equalSuiteStatus(orig, &suite.Status) {
 		return nil
@@ -383,7 +383,7 @@ func (r *BenchmarkSuiteReconciler) updateSuiteStatus(
 	return r.Status().Update(ctx, suite)
 }
 
-func equalSuiteStatus(a, b *trainpilotv1alpha1.BenchmarkSuiteStatus) bool {
+func equalSuiteStatus(a, b *trainjobv1alpha1.BenchmarkSuiteStatus) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
@@ -395,7 +395,7 @@ func equalSuiteStatus(a, b *trainpilotv1alpha1.BenchmarkSuiteStatus) bool {
 		maps.Equal(map[bool]string{true: fmtBest(a.BestMetric)}, map[bool]string{true: fmtBest(b.BestMetric)})
 }
 
-func fmtBest(r *trainpilotv1alpha1.BenchmarkScaleResult) string {
+func fmtBest(r *trainjobv1alpha1.BenchmarkScaleResult) string {
 	if r == nil || r.Metric == nil {
 		return ""
 	}
@@ -405,8 +405,8 @@ func fmtBest(r *trainpilotv1alpha1.BenchmarkScaleResult) string {
 // SetupWithManager registers the BenchmarkSuite controller.
 func (r *BenchmarkSuiteReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&trainpilotv1alpha1.BenchmarkSuite{}).
-		Owns(&trainpilotv1alpha1.TrainTask{}).
+		For(&trainjobv1alpha1.BenchmarkSuite{}).
+		Owns(&trainjobv1alpha1.TrainTask{}).
 		Named("benchmarksuite").
 		Complete(r)
 }

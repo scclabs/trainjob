@@ -31,14 +31,14 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
-	trainpilotv1alpha1 "github.com/wutz/trainpilot/api/v1alpha1"
-	"github.com/wutz/trainpilot/internal/render"
-	"github.com/wutz/trainpilot/pkg/sweep"
+	trainjobv1alpha1 "github.com/scclabs/trainjob/api/v1alpha1"
+	"github.com/scclabs/trainjob/internal/render"
+	"github.com/scclabs/trainjob/pkg/sweep"
 )
 
 const (
 	// GroupLabel identifies the owning TrainTaskGroup on child TrainTasks.
-	GroupLabel = "trainpilot.wutz.dev/group"
+	GroupLabel = "trainjob.scclabs.dev/group"
 
 	condGroupReady = "Ready"
 )
@@ -49,13 +49,13 @@ type TrainTaskGroupReconciler struct {
 	Scheme *runtime.Scheme
 }
 
-// +kubebuilder:rbac:groups=trainpilot.wutz.dev,resources=traintaskgroups,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=trainpilot.wutz.dev,resources=traintaskgroups/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=trainpilot.wutz.dev,resources=traintaskgroups/finalizers,verbs=update
+// +kubebuilder:rbac:groups=trainjob.scclabs.dev,resources=traintaskgroups,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=trainjob.scclabs.dev,resources=traintaskgroups/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=trainjob.scclabs.dev,resources=traintaskgroups/finalizers,verbs=update
 
 // Reconcile materializes child TrainTasks, enforces MaxParallelism/Suspend, and summarizes group status.
 func (r *TrainTaskGroupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	var grp trainpilotv1alpha1.TrainTaskGroup
+	var grp trainjobv1alpha1.TrainTaskGroup
 	if err := r.Get(ctx, req.NamespacedName, &grp); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
@@ -68,7 +68,7 @@ func (r *TrainTaskGroupReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 
 	trials, err := sweep.ExpandGroup(&grp)
 	if err != nil {
-		grp.Status.Phase = trainpilotv1alpha1.GroupPhaseFailed
+		grp.Status.Phase = trainjobv1alpha1.GroupPhaseFailed
 		meta.SetStatusCondition(&grp.Status.Conditions, metav1.Condition{
 			Type:               condGroupReady,
 			Status:             metav1.ConditionFalse,
@@ -82,12 +82,12 @@ func (r *TrainTaskGroupReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, nil
 	}
 
-	existingList := &trainpilotv1alpha1.TrainTaskList{}
+	existingList := &trainjobv1alpha1.TrainTaskList{}
 	if err := r.List(ctx, existingList, client.InNamespace(grp.Namespace),
 		client.MatchingLabels{GroupLabel: grp.Name}); err != nil {
 		return ctrl.Result{}, err
 	}
-	existingByName := make(map[string]*trainpilotv1alpha1.TrainTask, len(existingList.Items))
+	existingByName := make(map[string]*trainjobv1alpha1.TrainTask, len(existingList.Items))
 	for i := range existingList.Items {
 		item := &existingList.Items[i]
 		existingByName[item.Name] = item
@@ -101,7 +101,7 @@ func (r *TrainTaskGroupReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	var activeSlots int32
 	for _, trial := range trials {
 		cur, ok := existingByName[trial.Name]
-		if ok && !cur.Status.Phase.IsTerminal() && cur.Status.Phase != trainpilotv1alpha1.PhaseStopped &&
+		if ok && !cur.Status.Phase.IsTerminal() && cur.Status.Phase != trainjobv1alpha1.PhaseStopped &&
 			cur.Spec.WantsRunning() {
 			activeSlots++
 		}
@@ -116,11 +116,11 @@ func (r *TrainTaskGroupReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 			return ctrl.Result{}, err
 		}
 		switch classifyPhase(synced) {
-		case trainpilotv1alpha1.PhaseSucceeded:
+		case trainjobv1alpha1.PhaseSucceeded:
 			succeeded++
-		case trainpilotv1alpha1.PhaseFailed:
+		case trainjobv1alpha1.PhaseFailed:
 			failed++
-		case trainpilotv1alpha1.PhaseRunning:
+		case trainjobv1alpha1.PhaseRunning:
 			running++
 		default:
 			queued++
@@ -147,8 +147,8 @@ func (r *TrainTaskGroupReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 }
 
 func nextTrialDesiredState(
-	grp *trainpilotv1alpha1.TrainTaskGroup,
-	cur *trainpilotv1alpha1.TrainTask,
+	grp *trainjobv1alpha1.TrainTaskGroup,
+	cur *trainjobv1alpha1.TrainTask,
 	maxParallel int32,
 	activeSlots *int32,
 ) bool {
@@ -160,8 +160,8 @@ func nextTrialDesiredState(
 	}
 	exists := cur != nil
 	alreadyCounted := exists && !cur.Status.Phase.IsTerminal() &&
-		cur.Status.Phase != trainpilotv1alpha1.PhaseStopped && cur.Spec.WantsRunning()
-	finished := exists && cur.Status.Phase.IsTerminal() && cur.Status.Phase != trainpilotv1alpha1.PhaseStopped
+		cur.Status.Phase != trainjobv1alpha1.PhaseStopped && cur.Spec.WantsRunning()
+	finished := exists && cur.Status.Phase.IsTerminal() && cur.Status.Phase != trainjobv1alpha1.PhaseStopped
 	if alreadyCounted || finished {
 		return true
 	}
@@ -174,16 +174,16 @@ func nextTrialDesiredState(
 
 func (r *TrainTaskGroupReconciler) syncTrialTask(
 	ctx context.Context,
-	grp *trainpilotv1alpha1.TrainTaskGroup,
+	grp *trainjobv1alpha1.TrainTaskGroup,
 	trial sweep.TrialSpec,
-	cur *trainpilotv1alpha1.TrainTask,
+	cur *trainjobv1alpha1.TrainTask,
 	desiredRunning bool,
-) (*trainpilotv1alpha1.TrainTask, error) {
+) (*trainjobv1alpha1.TrainTask, error) {
 	logger := log.FromContext(ctx)
 	if cur == nil {
 		spec := *trial.Spec.DeepCopy()
 		applyRunControl(&spec, desiredRunning)
-		child := &trainpilotv1alpha1.TrainTask{
+		child := &trainjobv1alpha1.TrainTask{
 			Name:        trial.Name,
 			Namespace:   grp.Namespace,
 			Labels:      childGroupLabels(grp),
@@ -197,14 +197,14 @@ func (r *TrainTaskGroupReconciler) syncTrialTask(
 			if !apierrors.IsAlreadyExists(err) {
 				return nil, err
 			}
-			var refetch trainpilotv1alpha1.TrainTask
+			var refetch trainjobv1alpha1.TrainTask
 			_ = r.Get(ctx, types.NamespacedName{Namespace: grp.Namespace, Name: trial.Name}, &refetch)
 			return &refetch, nil
 		}
 		logger.V(1).Info("Created TrainTask for group", "group", grp.Name, "task", child.Name)
 		return child, nil
 	}
-	if (!cur.Status.Phase.IsTerminal() || cur.Status.Phase == trainpilotv1alpha1.PhaseStopped) &&
+	if (!cur.Status.Phase.IsTerminal() || cur.Status.Phase == trainjobv1alpha1.PhaseStopped) &&
 		cur.Spec.WantsRunning() != desiredRunning {
 		applyRunControl(&cur.Spec, desiredRunning)
 		if err := r.Update(ctx, cur); err != nil {
@@ -214,41 +214,41 @@ func (r *TrainTaskGroupReconciler) syncTrialTask(
 	return cur, nil
 }
 
-func classifyPhase(tk *trainpilotv1alpha1.TrainTask) trainpilotv1alpha1.TrainTaskPhase {
+func classifyPhase(tk *trainjobv1alpha1.TrainTask) trainjobv1alpha1.TrainTaskPhase {
 	if tk == nil {
-		return trainpilotv1alpha1.PhaseQueued
+		return trainjobv1alpha1.PhaseQueued
 	}
 	switch tk.Status.Phase {
-	case trainpilotv1alpha1.PhaseSucceeded:
-		return trainpilotv1alpha1.PhaseSucceeded
-	case trainpilotv1alpha1.PhaseFailed, trainpilotv1alpha1.PhaseInterrupted:
-		return trainpilotv1alpha1.PhaseFailed
-	case trainpilotv1alpha1.PhaseRunning, trainpilotv1alpha1.PhaseStarting, trainpilotv1alpha1.PhaseRecovering:
-		return trainpilotv1alpha1.PhaseRunning
+	case trainjobv1alpha1.PhaseSucceeded:
+		return trainjobv1alpha1.PhaseSucceeded
+	case trainjobv1alpha1.PhaseFailed, trainjobv1alpha1.PhaseInterrupted:
+		return trainjobv1alpha1.PhaseFailed
+	case trainjobv1alpha1.PhaseRunning, trainjobv1alpha1.PhaseStarting, trainjobv1alpha1.PhaseRecovering:
+		return trainjobv1alpha1.PhaseRunning
 	default:
-		return trainpilotv1alpha1.PhaseQueued
+		return trainjobv1alpha1.PhaseQueued
 	}
 }
 
-func summarizeGroupPhase(suspend bool, total, _, running, succeeded, failed int32) trainpilotv1alpha1.TrainTaskGroupPhase {
+func summarizeGroupPhase(suspend bool, total, _, running, succeeded, failed int32) trainjobv1alpha1.TrainTaskGroupPhase {
 	switch {
 	case suspend:
-		return trainpilotv1alpha1.GroupPhaseSuspended
+		return trainjobv1alpha1.GroupPhaseSuspended
 	case total > 0 && succeeded == total:
-		return trainpilotv1alpha1.GroupPhaseSucceeded
+		return trainjobv1alpha1.GroupPhaseSucceeded
 	case total > 0 && failed > 0 && succeeded+failed == total:
-		return trainpilotv1alpha1.GroupPhaseFailed
+		return trainjobv1alpha1.GroupPhaseFailed
 	case running > 0:
-		return trainpilotv1alpha1.GroupPhaseRunning
+		return trainjobv1alpha1.GroupPhaseRunning
 	default:
-		return trainpilotv1alpha1.GroupPhasePending
+		return trainjobv1alpha1.GroupPhasePending
 	}
 }
 
 func (r *TrainTaskGroupReconciler) updateGroupStatus(
 	ctx context.Context,
-	orig *trainpilotv1alpha1.TrainTaskGroupStatus,
-	grp *trainpilotv1alpha1.TrainTaskGroup,
+	orig *trainjobv1alpha1.TrainTaskGroupStatus,
+	grp *trainjobv1alpha1.TrainTaskGroup,
 ) error {
 	if equalGroupStatus(orig, &grp.Status) {
 		return nil
@@ -256,7 +256,7 @@ func (r *TrainTaskGroupReconciler) updateGroupStatus(
 	return r.Status().Update(ctx, grp)
 }
 
-func equalGroupStatus(a, b *trainpilotv1alpha1.TrainTaskGroupStatus) bool {
+func equalGroupStatus(a, b *trainjobv1alpha1.TrainTaskGroupStatus) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
@@ -270,17 +270,17 @@ func equalGroupStatus(a, b *trainpilotv1alpha1.TrainTaskGroupStatus) bool {
 		len(a.Conditions) == len(b.Conditions)
 }
 
-func applyRunControl(spec *trainpilotv1alpha1.TrainTaskSpec, run bool) {
+func applyRunControl(spec *trainjobv1alpha1.TrainTaskSpec, run bool) {
 	if run {
-		spec.DesiredState = trainpilotv1alpha1.DesiredStateRunning
+		spec.DesiredState = trainjobv1alpha1.DesiredStateRunning
 		spec.Suspend = false
 		return
 	}
-	spec.DesiredState = trainpilotv1alpha1.DesiredStateStopped
+	spec.DesiredState = trainjobv1alpha1.DesiredStateStopped
 	spec.Suspend = true
 }
 
-func childGroupLabels(grp *trainpilotv1alpha1.TrainTaskGroup) map[string]string {
+func childGroupLabels(grp *trainjobv1alpha1.TrainTaskGroup) map[string]string {
 	out := map[string]string{GroupLabel: grp.Name}
 	for k, v := range grp.Labels {
 		if strings.HasPrefix(k, render.WorkspaceLabelPrefix) || strings.HasPrefix(k, render.KueuePrefix) {
@@ -290,7 +290,7 @@ func childGroupLabels(grp *trainpilotv1alpha1.TrainTaskGroup) map[string]string 
 	return out
 }
 
-func childGroupAnnotations(grp *trainpilotv1alpha1.TrainTaskGroup) map[string]string {
+func childGroupAnnotations(grp *trainjobv1alpha1.TrainTaskGroup) map[string]string {
 	if len(grp.Annotations) == 0 {
 		return nil
 	}
@@ -309,8 +309,8 @@ func childGroupAnnotations(grp *trainpilotv1alpha1.TrainTaskGroup) map[string]st
 // SetupWithManager registers the TrainTaskGroup controller.
 func (r *TrainTaskGroupReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&trainpilotv1alpha1.TrainTaskGroup{}).
-		Owns(&trainpilotv1alpha1.TrainTask{}).
+		For(&trainjobv1alpha1.TrainTaskGroup{}).
+		Owns(&trainjobv1alpha1.TrainTask{}).
 		Named("traintaskgroup").
 		Complete(r)
 }

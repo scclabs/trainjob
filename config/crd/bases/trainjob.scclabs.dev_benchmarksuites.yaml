@@ -4,9 +4,9 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     controller-gen.kubebuilder.io/version: v0.22.0
-  name: benchmarksuites.trainpilot.wutz.dev
+  name: benchmarksuites.trainjob.scclabs.dev
 spec:
-  group: trainpilot.wutz.dev
+  group: trainjob.scclabs.dev
   names:
     kind: BenchmarkSuite
     listKind: BenchmarkSuiteList
@@ -230,8 +230,8 @@ spec:
                 minLength: 1
                 type: string
               instanceType:
-                description: InstanceType sets workspace.wutz.dev/instance-type on
-                  child TrainTasks.
+                description: InstanceType sets workspace.scclabs.dev/instance-type
+                  on child TrainTasks.
                 maxLength: 63
                 type: string
               queueName:

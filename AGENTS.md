@@ -1,4 +1,4 @@
-# trainpilot - AI Agent Guide
+# trainjob - AI Agent Guide
 
 ## Project Structure
 

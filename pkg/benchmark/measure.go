@@ -28,7 +28,7 @@ import (
 	"strconv"
 	"strings"
 
-	trainpilotv1alpha1 "github.com/wutz/trainpilot/api/v1alpha1"
+	trainjobv1alpha1 "github.com/scclabs/trainjob/api/v1alpha1"
 )
 
 const (
@@ -61,7 +61,7 @@ func StepTaskName(suiteName string, workers int32) string {
 }
 
 // ParseMetric extracts the last reported benchmark measurement from container output.
-func ParseMetric(output string) (*trainpilotv1alpha1.BenchmarkMetric, bool) {
+func ParseMetric(output string) (*trainjobv1alpha1.BenchmarkMetric, bool) {
 	for _, raw := range slices.Backward(strings.Split(output, "\n")) {
 		line := strings.TrimSpace(raw)
 		if line == "" {
@@ -80,7 +80,7 @@ func ParseMetric(output string) (*trainpilotv1alpha1.BenchmarkMetric, bool) {
 	return nil, false
 }
 
-func parseJSONMarker(line string) (*trainpilotv1alpha1.BenchmarkMetric, bool) {
+func parseJSONMarker(line string) (*trainjobv1alpha1.BenchmarkMetric, bool) {
 	var envelope struct {
 		Metric *struct {
 			Name  string `json:"name"`
@@ -110,14 +110,14 @@ func parseJSONMarker(line string) (*trainpilotv1alpha1.BenchmarkMetric, bool) {
 	default:
 		return nil, false
 	}
-	return &trainpilotv1alpha1.BenchmarkMetric{
+	return &trainjobv1alpha1.BenchmarkMetric{
 		Name:  strings.TrimSpace(envelope.Metric.Name),
 		Value: valStr,
 		Unit:  strings.TrimSpace(envelope.Metric.Unit),
 	}, true
 }
 
-func parseNCCLSummary(line string) (*trainpilotv1alpha1.BenchmarkMetric, bool) {
+func parseNCCLSummary(line string) (*trainjobv1alpha1.BenchmarkMetric, bool) {
 	trimmed := strings.TrimSpace(strings.TrimPrefix(line, "#"))
 	_, rest, found := strings.Cut(trimmed, ncclSummaryLabel)
 	if !found {
@@ -135,7 +135,7 @@ func parseNCCLSummary(line string) (*trainpilotv1alpha1.BenchmarkMetric, bool) {
 	if !ok {
 		return nil, false
 	}
-	return &trainpilotv1alpha1.BenchmarkMetric{
+	return &trainjobv1alpha1.BenchmarkMetric{
 		Name:  "avg-bus-bandwidth",
 		Value: strconv.FormatFloat(val, 'f', -1, 64),
 		Unit:  defaultNCCLUnit,
