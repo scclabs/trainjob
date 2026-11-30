@@ -15,6 +15,7 @@ kubectl -n $NS get traintask verify-basic -w
 | `03-budget.yaml` | 永远失败，`maxRestarts=2` | 3 轮后 `Failed`，`reason=RestartsExhausted`，`restartCount=3` |
 | `04-max-runtime.yaml` | 运行超过 120s | `Failed`，`reason=MaxRuntimeExceeded`，worker 被回收 |
 | `05-queue.yaml` | 3 个整机任务抢一个节点的 3 张卡（Kueue 准入） | 一个 `Running`，其余 `Queued`；释放后下一个被 Kueue 准入并开始。需先按 `examples/kueue/queues.yaml`（`kueue.x-k8s.io/v1beta2`，已在 Kueue v0.20.2 验证）建好队列 |
+| `06-queue-cpu.yaml` | 无 GPU：3 个任务抢 cpu 2 / memory 6Gi 的配额（Kueue 准入） | 一个 `Running`，其余 `Queued`；释放后依次准入。需先 `kubectl apply -f examples/kueue/queues-cpu.yaml`（`kueue.x-k8s.io/v1beta2`；与本表其它场景的 GPU 队列互不影响） |
 | `../nccl-single-node.yaml` | 单机 8 卡 NCCL | pod 日志出现 `Avg bus bandwidth`，任务 `Succeeded` |
 | `../nccl-multi-node.yaml` | 双机 16 卡跨节点 NCCL | 日志 `RESULT: OK (all 16 ranks agreed)` |
 
