@@ -20,8 +20,10 @@ import (
 	"context"
 	"slices"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -242,9 +244,25 @@ func TestEqualSuiteStatus(t *testing.T) {
 			BestMetric:         &trainjobv1alpha1.BenchmarkScaleResult{TaskName: testStepTaskW1, Metric: metric("100")},
 		}
 	}
+	withCond := func(f func(c *metav1.Condition)) *trainjobv1alpha1.BenchmarkSuiteStatus {
+		s := base()
+		c := metav1.Condition{
+			Type: condBenchmarkReady, Status: metav1.ConditionFalse, Reason: "RunningStep",
+			Message: "Running benchmark step", ObservedGeneration: 1,
+		}
+		f(&c)
+		s.Conditions = []metav1.Condition{c}
+		return s
+	}
+	withTime := func(t metav1.Time) *trainjobv1alpha1.BenchmarkSuiteStatus {
+		s := base()
+		s.Conditions = []metav1.Condition{{Type: condBenchmarkReady, Status: metav1.ConditionFalse, LastTransitionTime: t}}
+		return s
+	}
 	tests := []struct {
 		name string
 		mut  func(s *trainjobv1alpha1.BenchmarkSuiteStatus)
+		a, b *trainjobv1alpha1.BenchmarkSuiteStatus
 		nilB bool
 		want bool
 	}{
@@ -259,13 +277,29 @@ func TestEqualSuiteStatus(t *testing.T) {
 			s.BestMetric = &trainjobv1alpha1.BenchmarkScaleResult{TaskName: testStepTaskW1, Metric: metric("120")}
 		}},
 		{name: "best metric cleared", mut: func(s *trainjobv1alpha1.BenchmarkSuiteStatus) { s.BestMetric = nil }},
+		{name: "result content differs same count", a: base(), b: func() *trainjobv1alpha1.BenchmarkSuiteStatus {
+			s := base()
+			s.Results[0].Metric = metric("120")
+			return s
+		}(), want: false},
+		{name: "condition reason differs", a: withCond(func(c *metav1.Condition) { c.Reason = "RunningStep" }), b: withCond(func(c *metav1.Condition) { c.Reason = "StepFailed" }), want: false},
+		{name: "condition message differs", a: withCond(func(c *metav1.Condition) { c.Message = "a" }), b: withCond(func(c *metav1.Condition) { c.Message = "b" }), want: false},
+		{name: "condition status differs", a: withCond(func(c *metav1.Condition) { c.Status = metav1.ConditionFalse }), b: withCond(func(c *metav1.Condition) { c.Status = metav1.ConditionTrue }), want: false},
+		{name: "only last transition time differs", a: withTime(metav1.NewTime(time.Unix(100, 0))), b: withTime(metav1.NewTime(time.Unix(200, 0))), want: true},
 		{name: "nil on one side", mut: func(*trainjobv1alpha1.BenchmarkSuiteStatus) {}, nilB: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			a := base()
 			b := base()
-			tt.mut(b)
+			if tt.a != nil {
+				a = tt.a
+			}
+			if tt.b != nil {
+				b = tt.b
+			} else {
+				tt.mut(b)
+			}
 			if tt.nilB {
 				b = nil
 			}
