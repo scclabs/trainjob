@@ -94,6 +94,25 @@ func (r *TrainTaskGroupReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		existingByName[item.Name] = item
 	}
 
+	// Prune children that are no longer part of the desired trial set (removed
+	// member, renamed member, or shrunk sweep) so they stop consuming quota.
+	desiredNames := make(map[string]struct{}, len(trials))
+	for _, trial := range trials {
+		desiredNames[trial.Name] = struct{}{}
+	}
+	for name, cur := range existingByName {
+		if _, ok := desiredNames[name]; ok {
+			continue
+		}
+		if !metav1.IsControlledBy(cur, &grp) {
+			continue
+		}
+		if err := r.Delete(ctx, cur); err != nil && !apierrors.IsNotFound(err) {
+			return ctrl.Result{}, err
+		}
+		delete(existingByName, name)
+	}
+
 	maxParallel := int32(0)
 	if grp.Spec.MaxParallelism != nil && *grp.Spec.MaxParallelism > 0 {
 		maxParallel = *grp.Spec.MaxParallelism
