@@ -23,6 +23,20 @@ jobs:
         with:
           go-version-file: go.mod
 
+      # Regenerate CRDs/RBAC/webhook/DeepCopy from the API markers and assert the
+      # committed artifacts are byte-for-byte identical. This fails the build when
+      # a *_types.go marker or comment changed without committing the regenerated
+      # config/crd/bases/*, config/rbac/role.yaml and charts/trainjob/templates/crd.yaml.
+      - name: Verify generated manifests are up to date
+        run: |
+          make manifests generate
+          if ! git diff --quiet || [ -n "$(git ls-files --others --exclude-standard)" ]; then
+            echo "::error::Generated artifacts are out of date. Run 'make manifests generate' locally and commit the result."
+            git status --porcelain
+            git diff
+            exit 1
+          fi
+
       - name: Running Tests
         run: |
           go mod tidy
