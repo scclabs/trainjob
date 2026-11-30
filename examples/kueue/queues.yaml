@@ -1,4 +1,6 @@
 # 队列与成组调度的参考配置，给集群管理员用。
+# 本文件是管理员通用参考（配额 32，能同时放下多个整任务）；验收场景 05 需要
+# 「一个 Running、其余 Queued」，用的是同目录的 queues-gpu-small.yaml（配额 3）。
 # TrainJob 只引用队列名（spec.queueName 或 --default-queue-name），不创建下面这些对象。
 #
 # 1) ResourceFlavor 选中可用 GPU 的节点，nodeLabels 按集群实际标签调整。

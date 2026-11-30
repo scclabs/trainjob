@@ -1,0 +1,47 @@
+# 小配额的 GPU 整任务成组排队参考配置，用于 examples/verification/05-queue.yaml。
+# 与同目录的 queues.yaml（管理员通用参考，配额 32）互不影响，可以并存：
+#   - 两者的 ResourceFlavor 都选中 A100 节点（nodeLabels 相同），但对象名不同；
+#   - queues.yaml 的 ClusterQueue 是 trainjob-gpu（配额 32），LocalQueue 名为 gpu；
+#   - 本文件的 ClusterQueue 是 trainjob-gpu-small（配额 3），LocalQueue 名为 gpu-small。
+# TrainJob 只引用队列名（spec.queueName），不创建下面这些对象。
+#
+# 配额设计（让另外两个任务必须等待）：
+#   05 里每个任务 1 个 worker，请求 nvidia.com/gpu 3、cpu 4、memory 16Gi；
+#   三个任务合计要 9 张卡，而本 ClusterQueue 的 nvidia.com/gpu 只给 3 —— 正好放行一个，
+#   另外两个停在 Queued。配额配了多少，就能同时放下多少个这样的整任务。
+#   cpu / memory 按同一个任务的需求配（cpu 4 / memory 16Gi），够并行跑起来的那一个用即可；
+#   真正卡住并发的是 GPU 配额，不是 CPU / 内存。
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: ResourceFlavor
+metadata:
+  name: trainjob-a100-small
+spec:
+  nodeLabels:
+    nvidia.com/gpu.product: NVIDIA-A100-SXM4-80GB
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: ClusterQueue
+metadata:
+  name: trainjob-gpu-small
+spec:
+  namespaceSelector: {}
+  queueingStrategy: BestEffortFIFO
+  resourceGroups:
+    - coveredResources: ["cpu", "memory", "nvidia.com/gpu"]
+      flavors:
+        - name: trainjob-a100-small
+          resources:
+            - name: cpu
+              nominalQuota: "4"
+            - name: memory
+              nominalQuota: 16Gi
+            - name: nvidia.com/gpu
+              nominalQuota: "3"
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: LocalQueue
+metadata:
+  name: gpu-small
+  namespace: trainjob-demo
+spec:
+  clusterQueue: trainjob-gpu-small
