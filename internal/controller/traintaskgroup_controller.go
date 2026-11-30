@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"strings"
 
@@ -198,7 +199,9 @@ func (r *TrainTaskGroupReconciler) syncTrialTask(
 				return nil, err
 			}
 			var refetch trainjobv1alpha1.TrainTask
-			_ = r.Get(ctx, types.NamespacedName{Namespace: grp.Namespace, Name: trial.Name}, &refetch)
+			if err := r.Get(ctx, types.NamespacedName{Namespace: grp.Namespace, Name: trial.Name}, &refetch); err != nil {
+				return nil, fmt.Errorf("get existing train task: %w", err)
+			}
 			return &refetch, nil
 		}
 		logger.V(1).Info("Created TrainTask for group", "group", grp.Name, "task", child.Name)

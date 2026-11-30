@@ -18,10 +18,14 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"testing"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	ctrl "sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	trainjobv1alpha1 "github.com/scclabs/trainjob/api/v1alpha1"
@@ -129,5 +133,62 @@ func TestTrainTaskGroupMaxParallelismAndSuspend(t *testing.T) {
 	}
 	if latest.Status.Phase != trainjobv1alpha1.GroupPhaseSuspended {
 		t.Fatalf("phase = %q, want Suspended", latest.Status.Phase)
+	}
+}
+
+// TestTrainTaskGroupGetErrorAfterAlreadyExists covers the cache-lag race where
+// Create reports AlreadyExists but the follow-up Get fails: the reconcile must
+// surface the error instead of continuing with a zero-value TrainTask.
+func TestTrainTaskGroupGetErrorAfterAlreadyExists(t *testing.T) {
+	const grpName = "race-group"
+	grp := &trainjobv1alpha1.TrainTaskGroup{
+		Name:      grpName,
+		Namespace: testNamespace,
+		Spec: trainjobv1alpha1.TrainTaskGroupSpec{
+			Template: trainjobv1alpha1.TrainTaskSpec{
+				Image:   sweepImage,
+				Command: []string{"python train.py"},
+			},
+			Members: []trainjobv1alpha1.TrainTaskGroupMember{{Name: "a"}},
+		},
+	}
+
+	s := testScheme(t)
+	getErr := errors.New("injected Get failure")
+	createHits, getHits := 0, 0
+	c := fake.NewClientBuilder().
+		WithScheme(s).
+		WithStatusSubresource(&trainjobv1alpha1.TrainTaskGroup{}, &trainjobv1alpha1.TrainTask{}).
+		WithObjects(grp).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Create: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				if _, ok := obj.(*trainjobv1alpha1.TrainTask); ok {
+					createHits++
+					return apierrors.NewAlreadyExists(
+						schema.GroupResource{Group: trainjobv1alpha1.GroupVersion.Group, Resource: "traintasks"},
+						obj.GetName())
+				}
+				return cl.Create(ctx, obj, opts...)
+			},
+			Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, ok := obj.(*trainjobv1alpha1.TrainTask); ok {
+					getHits++
+					return getErr
+				}
+				return cl.Get(ctx, key, obj, opts...)
+			},
+		}).
+		Build()
+	r := &TrainTaskGroupReconciler{Client: c, Scheme: s}
+
+	_, err := r.Reconcile(context.Background(), ctrl.Request{Namespace: testNamespace, Name: grpName})
+	if createHits != 1 || getHits != 1 {
+		t.Fatalf("create hits=%d get hits=%d, want 1/1", createHits, getHits)
+	}
+	if err == nil {
+		t.Fatal("reconcile returned nil after the refetch Get failed; the caller sees a zero-value TrainTask")
+	}
+	if !errors.Is(err, getErr) {
+		t.Fatalf("reconcile error = %v, want it to wrap %v", err, getErr)
 	}
 }
