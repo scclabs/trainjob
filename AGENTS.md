@@ -30,6 +30,12 @@ make test                        # 基于 fake client 运行单元测试（无�
 make helm-lint                   # 校验并渲染 charts/trainjob
 ```
 
+本机 Go 版本高于 `go.mod` 声明的版本（1.27.0）时，`make lint` 可能因 export data 版本不匹配而报 typecheck 错误（`export data version N is greater than maximum supported version M`），这不是代码问题。此时用 `go.mod` 声明的工具链运行即可（`bin/golangci-lint` 由 `make lint` 或 `make golangci-lint` 首次执行时构建）：
+
+```bash
+GOTOOLCHAIN=go1.27.0 bin/golangci-lint run
+```
+
 ## 发布工作流
 
 推送 `v<major>.<minor>.<patch>` 标签将触发 `.github/workflows/release.yml` 构建并推送多架构容器镜像 `ghcr.io/scclabs/trainjob:<version>` 与 OCI Helm Chart `oci://ghcr.io/scclabs/charts/trainjob:<version>`。

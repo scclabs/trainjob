@@ -31,3 +31,6 @@ go.work
 
 # Helm packaging output
 dist/
+
+# Claude Code local worktrees and state
+.claude/
