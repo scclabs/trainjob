@@ -22,7 +22,6 @@ import (
 	"testing"
 
 	"k8s.io/apimachinery/pkg/api/meta"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrl "sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -58,7 +57,7 @@ func setStepPhase(t *testing.T, c client.Client, taskName string, phase trainjob
 
 func TestBenchmarkSuiteStepFailureStopsLadder(t *testing.T) {
 	suite := &trainjobv1alpha1.BenchmarkSuite{
-		ObjectMeta: metav1.ObjectMeta{Name: "fail-ladder", Namespace: testNamespace},
+		Name: "fail-ladder", Namespace: testNamespace,
 		Spec: trainjobv1alpha1.BenchmarkSuiteSpec{
 			Image:        suiteImage,
 			WorkerCounts: []int32{1, 4},
@@ -121,7 +120,7 @@ func TestBenchmarkSuiteMetricReadFailureStillSucceeds(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			suite := &trainjobv1alpha1.BenchmarkSuite{
-				ObjectMeta: metav1.ObjectMeta{Name: "metric-miss", Namespace: testNamespace},
+				Name: "metric-miss", Namespace: testNamespace,
 				Spec: trainjobv1alpha1.BenchmarkSuiteSpec{
 					Image:        suiteImage,
 					WorkerCounts: []int32{2},
@@ -158,7 +157,7 @@ func TestBenchmarkSuiteMetricReadFailureStillSucceeds(t *testing.T) {
 
 func TestBenchmarkSuiteSuspendPausesAndResumesStep(t *testing.T) {
 	suite := &trainjobv1alpha1.BenchmarkSuite{
-		ObjectMeta: metav1.ObjectMeta{Name: "pause-ladder", Namespace: testNamespace},
+		Name: "pause-ladder", Namespace: testNamespace,
 		Spec: trainjobv1alpha1.BenchmarkSuiteSpec{
 			Image:        suiteImage,
 			WorkerCounts: []int32{1, 4},
@@ -213,7 +212,7 @@ func TestBenchmarkSuiteSuspendPausesAndResumesStep(t *testing.T) {
 
 func TestBenchmarkSuiteSuspendedWithoutStepsIsQuiet(t *testing.T) {
 	suite := &trainjobv1alpha1.BenchmarkSuite{
-		ObjectMeta: metav1.ObjectMeta{Name: "idle-suspended", Namespace: testNamespace},
+		Name: "idle-suspended", Namespace: testNamespace,
 		Spec: trainjobv1alpha1.BenchmarkSuiteSpec{
 			Image:        suiteImage,
 			WorkerCounts: []int32{1},
@@ -233,8 +232,8 @@ func TestBenchmarkSuiteSuspendedWithoutStepsIsQuiet(t *testing.T) {
 
 func TestBenchmarkSuiteEmptyWorkerCountsFails(t *testing.T) {
 	suite := &trainjobv1alpha1.BenchmarkSuite{
-		ObjectMeta: metav1.ObjectMeta{Name: "no-counts", Namespace: testNamespace},
-		Spec:       trainjobv1alpha1.BenchmarkSuiteSpec{Image: suiteImage},
+		Name: "no-counts", Namespace: testNamespace,
+		Spec: trainjobv1alpha1.BenchmarkSuiteSpec{Image: suiteImage},
 	}
 	r, c := newSuiteReconciler(t, nil, suite)
 	reconcileSuite(t, r, "no-counts")

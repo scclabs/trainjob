@@ -187,10 +187,10 @@ func TestChildGroupAnnotations(t *testing.T) {
 		want map[string]string
 	}{
 		{"no annotations returns nil", nil, nil},
-		{"no kueue annotations returns nil", map[string]string{"note": "x"}, nil},
+		{"no kueue annotations returns nil", map[string]string{testNoteKey: "x"}, nil},
 		{"only kueue annotations propagate", map[string]string{
-			"kueue.x-k8s.io/priority": "high", "note": "x",
-		}, map[string]string{"kueue.x-k8s.io/priority": "high"}},
+			testPriorityKey: testPriorityHigh, testNoteKey: "x",
+		}, map[string]string{testPriorityKey: testPriorityHigh}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

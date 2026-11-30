@@ -22,7 +22,6 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -75,8 +74,8 @@ func TestRecomputeBenchmarkAggregates(t *testing.T) {
 				{Workers: 2, Metric: metric("180")},
 				{Workers: 4, Metric: metric("360")},
 			},
-			wantEff:    []string{"100.00", "90.00", "90.00"},
-			wantBest:   int32Ptr(4),
+			wantEff:    []string{testEffBase, testEff90, testEff90},
+			wantBest:   new(int32(4)),
 			wantBestVl: "360",
 		},
 		{
@@ -86,8 +85,8 @@ func TestRecomputeBenchmarkAggregates(t *testing.T) {
 				{Workers: 2, Metric: metric("180")},
 				{Workers: 4, Metric: metric("300")},
 			},
-			wantEff:    []string{"", "100.00", "83.33"},
-			wantBest:   int32Ptr(4),
+			wantEff:    []string{"", testEffBase, "83.33"},
+			wantBest:   new(int32(4)),
 			wantBestVl: "300",
 		},
 		{
@@ -96,8 +95,8 @@ func TestRecomputeBenchmarkAggregates(t *testing.T) {
 				{Workers: 1, Metric: metric("NaN-ish")},
 				{Workers: 2, Metric: metric("50")},
 			},
-			wantEff:    []string{"", "100.00"},
-			wantBest:   int32Ptr(2),
+			wantEff:    []string{"", testEffBase},
+			wantBest:   new(int32(2)),
 			wantBestVl: "50",
 		},
 		{
@@ -106,8 +105,8 @@ func TestRecomputeBenchmarkAggregates(t *testing.T) {
 				{Workers: 1, Metric: metric("100")},
 				{Workers: 2, Metric: metric("100")},
 			},
-			wantEff:    []string{"100.00", "50.00"},
-			wantBest:   int32Ptr(1),
+			wantEff:    []string{testEffBase, "50.00"},
+			wantBest:   new(int32(1)),
 			wantBestVl: "100",
 		},
 		{
@@ -144,21 +143,17 @@ func TestRecomputeBenchmarkAggregates(t *testing.T) {
 	}
 }
 
-func int32Ptr(v int32) *int32 { return &v }
-
 func TestBuildStepTrainTask(t *testing.T) {
 	suite := &trainjobv1alpha1.BenchmarkSuite{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        "nccl",
-			Namespace:   testNamespace,
-			Labels:      map[string]string{"workspace.scclabs.dev/name": "ws-1", "team": "infra", "kueue.x-k8s.io/queue-name": "gpu-q"},
-			Annotations: map[string]string{"kueue.x-k8s.io/priority": "high", "note": "drop-me"},
-		},
+		Name:        testSuiteName,
+		Namespace:   testNamespace,
+		Labels:      map[string]string{testWorkspaceLabel: "ws-1", "team": "infra", "kueue.x-k8s.io/queue-name": testQueueName},
+		Annotations: map[string]string{testPriorityKey: testPriorityHigh, testNoteKey: "drop-me"},
 		Spec: trainjobv1alpha1.BenchmarkSuiteSpec{
 			Image:        "ghcr.io/scclabs/nccl-bench:v1",
-			Command:      []string{"all_reduce_perf -b 1M"},
-			InstanceType: "gpu.h100.8x",
-			QueueName:    "gpu-q",
+			Command:      []string{testBenchCommand},
+			InstanceType: testInstanceType,
+			QueueName:    testQueueName,
 			Env:          []corev1.EnvVar{{Name: "NCCL_DEBUG", Value: "INFO"}},
 		},
 	}
@@ -168,25 +163,25 @@ func TestBuildStepTrainTask(t *testing.T) {
 	if task.Name != taskName || task.Namespace != testNamespace {
 		t.Fatalf("name/namespace = %s/%s", task.Namespace, task.Name)
 	}
-	if task.Labels[BenchmarkSuiteLabel] != "nccl" {
+	if task.Labels[BenchmarkSuiteLabel] != testSuiteName {
 		t.Fatalf("missing benchmark-suite label: %+v", task.Labels)
 	}
-	if task.Labels["workspace.scclabs.dev/name"] != "ws-1" || task.Labels["kueue.x-k8s.io/queue-name"] != "gpu-q" {
+	if task.Labels[testWorkspaceLabel] != "ws-1" || task.Labels["kueue.x-k8s.io/queue-name"] != testQueueName {
 		t.Fatalf("workspace/kueue labels not propagated: %+v", task.Labels)
 	}
 	if _, ok := task.Labels["team"]; ok {
 		t.Fatalf("unrelated label leaked into child: %+v", task.Labels)
 	}
-	if task.Annotations["kueue.x-k8s.io/priority"] != "high" {
+	if task.Annotations[testPriorityKey] != testPriorityHigh {
 		t.Fatalf("kueue annotation not propagated: %+v", task.Annotations)
 	}
-	if _, ok := task.Annotations["note"]; ok {
+	if _, ok := task.Annotations[testNoteKey]; ok {
 		t.Fatalf("non-kueue annotation leaked into child: %+v", task.Annotations)
 	}
-	if task.Spec.Workers != 4 || task.Spec.Image != suite.Spec.Image || task.Spec.InstanceType != "gpu.h100.8x" {
+	if task.Spec.Workers != 4 || task.Spec.Image != suite.Spec.Image || task.Spec.InstanceType != testInstanceType {
 		t.Fatalf("spec not copied: %+v", task.Spec)
 	}
-	if !slices.Equal(task.Spec.Command, []string{"all_reduce_perf -b 1M"}) {
+	if !slices.Equal(task.Spec.Command, []string{testBenchCommand}) {
 		t.Fatalf("command = %v", task.Spec.Command)
 	}
 	if len(task.Spec.Env) != 1 || task.Spec.Env[0].Name != "NCCL_DEBUG" {
@@ -196,15 +191,15 @@ func TestBuildStepTrainTask(t *testing.T) {
 	// Slices must be cloned, not aliased to the suite spec.
 	suite.Spec.Command[0] = "mutated"
 	suite.Spec.Env[0].Value = "mutated"
-	if task.Spec.Command[0] != "all_reduce_perf -b 1M" || task.Spec.Env[0].Value != "INFO" {
+	if task.Spec.Command[0] != testBenchCommand || task.Spec.Env[0].Value != "INFO" {
 		t.Fatalf("child spec aliases suite slices: %+v", task.Spec)
 	}
 }
 
 func TestBuildStepTrainTaskDefaultCommand(t *testing.T) {
 	suite := &trainjobv1alpha1.BenchmarkSuite{
-		ObjectMeta: metav1.ObjectMeta{Name: "nccl", Namespace: testNamespace},
-		Spec:       trainjobv1alpha1.BenchmarkSuiteSpec{Image: "img", WorkerCounts: []int32{1}},
+		Name: testSuiteName, Namespace: testNamespace,
+		Spec: trainjobv1alpha1.BenchmarkSuiteSpec{Image: "img", WorkerCounts: []int32{1}},
 	}
 	task := buildStepTrainTask(suite, 1, "nccl-w1")
 	if !slices.Equal(task.Spec.Command, benchmark.DefaultCommand()) {
@@ -243,8 +238,8 @@ func TestEqualSuiteStatus(t *testing.T) {
 			Phase:              trainjobv1alpha1.BenchmarkPhaseRunning,
 			CurrentWorkers:     2,
 			ObservedGeneration: 1,
-			Results:            []trainjobv1alpha1.BenchmarkScaleResult{{Workers: 1, TaskName: "s-w1", Metric: metric("100")}},
-			BestMetric:         &trainjobv1alpha1.BenchmarkScaleResult{TaskName: "s-w1", Metric: metric("100")},
+			Results:            []trainjobv1alpha1.BenchmarkScaleResult{{Workers: 1, TaskName: testStepTaskW1, Metric: metric("100")}},
+			BestMetric:         &trainjobv1alpha1.BenchmarkScaleResult{TaskName: testStepTaskW1, Metric: metric("100")},
 		}
 	}
 	tests := []struct {
@@ -261,7 +256,7 @@ func TestEqualSuiteStatus(t *testing.T) {
 			s.Results = append(s.Results, trainjobv1alpha1.BenchmarkScaleResult{Workers: 4})
 		}},
 		{name: "best metric value differs", mut: func(s *trainjobv1alpha1.BenchmarkSuiteStatus) {
-			s.BestMetric = &trainjobv1alpha1.BenchmarkScaleResult{TaskName: "s-w1", Metric: metric("120")}
+			s.BestMetric = &trainjobv1alpha1.BenchmarkScaleResult{TaskName: testStepTaskW1, Metric: metric("120")}
 		}},
 		{name: "best metric cleared", mut: func(s *trainjobv1alpha1.BenchmarkSuiteStatus) { s.BestMetric = nil }},
 		{name: "nil on one side", mut: func(*trainjobv1alpha1.BenchmarkSuiteStatus) {}, nilB: true},
@@ -288,17 +283,15 @@ func TestFindRankZeroPodName(t *testing.T) {
 	const taskName = "rank-task"
 	ptask := func(workers ...trainjobv1alpha1.WorkerPod) *trainjobv1alpha1.TrainTask {
 		return &trainjobv1alpha1.TrainTask{
-			ObjectMeta: metav1.ObjectMeta{Name: taskName, Namespace: testNamespace},
-			Status:     trainjobv1alpha1.TrainTaskStatus{Workers: workers},
+			Name: taskName, Namespace: testNamespace,
+			Status: trainjobv1alpha1.TrainTaskStatus{Workers: workers},
 		}
 	}
 	pod := func(name, index string) *corev1.Pod {
 		return &corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: name, Namespace: testNamespace,
-				Labels:      map[string]string{render.TaskLabel: taskName},
-				Annotations: map[string]string{"batch.kubernetes.io/job-completion-index": index},
-			},
+			Name: name, Namespace: testNamespace,
+			Labels:      map[string]string{render.TaskLabel: taskName},
+			Annotations: map[string]string{"batch.kubernetes.io/job-completion-index": index},
 		}
 	}
 	tests := []struct {

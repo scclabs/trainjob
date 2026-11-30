@@ -60,8 +60,8 @@ func TestTrainTaskGroupExplicitMembers(t *testing.T) {
 		Spec: trainjobv1alpha1.TrainTaskGroupSpec{
 			Template: trainjobv1alpha1.TrainTaskSpec{
 				Image:        sweepImage,
-				Command:      []string{"python train.py"},
-				InstanceType: "gpu.h100.8x",
+				Command:      []string{testTrainCommand},
+				InstanceType: testInstanceType,
 			},
 			Members: []trainjobv1alpha1.TrainTaskGroupMember{
 				{Name: "baseline", Spec: trainjobv1alpha1.TrainTaskSpec{Command: []string{"python train.py --arch base"}}},
@@ -84,7 +84,7 @@ func TestTrainTaskGroupExplicitMembers(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing child for member baseline, have %v", byName)
 	}
-	if baseline.Spec.Image != sweepImage || baseline.Spec.InstanceType != "gpu.h100.8x" {
+	if baseline.Spec.Image != sweepImage || baseline.Spec.InstanceType != testInstanceType {
 		t.Fatalf("baseline did not inherit template: %+v", baseline.Spec)
 	}
 	if baseline.Spec.Command[0] != "python train.py --arch base" {
@@ -111,7 +111,7 @@ func TestTrainTaskGroupExplicitMembers(t *testing.T) {
 }
 
 func TestTrainTaskGroupInvalidSpecFailsWithoutChildren(t *testing.T) {
-	validTemplate := trainjobv1alpha1.TrainTaskSpec{Image: sweepImage, Command: []string{"python train.py"}}
+	validTemplate := trainjobv1alpha1.TrainTaskSpec{Image: sweepImage, Command: []string{testTrainCommand}}
 	tests := []struct {
 		name string
 		spec trainjobv1alpha1.TrainTaskGroupSpec
@@ -126,7 +126,7 @@ func TestTrainTaskGroupInvalidSpecFailsWithoutChildren(t *testing.T) {
 				Template: validTemplate,
 				Members:  []trainjobv1alpha1.TrainTaskGroupMember{{Name: "a", Spec: validTemplate}},
 				Sweep: &trainjobv1alpha1.TrainSweepSpec{
-					EnvKeys: []string{"LR"}, Values: map[string][]string{"LR": {"1e-4"}},
+					EnvKeys: []string{"LR"}, Values: map[string][]string{"LR": {testLR1e4}},
 				},
 			},
 		},
@@ -152,7 +152,7 @@ func TestTrainTaskGroupInvalidSpecFailsWithoutChildren(t *testing.T) {
 			spec: trainjobv1alpha1.TrainTaskGroupSpec{
 				Template: trainjobv1alpha1.TrainTaskSpec{Image: sweepImage},
 				Sweep: &trainjobv1alpha1.TrainSweepSpec{
-					EnvKeys: []string{"LR"}, Values: map[string][]string{"LR": {"1e-4"}},
+					EnvKeys: []string{"LR"}, Values: map[string][]string{"LR": {testLR1e4}},
 				},
 			},
 		},
@@ -184,11 +184,11 @@ func TestTrainTaskGroupRandomSweepDeterministicAndCapped(t *testing.T) {
 		return &trainjobv1alpha1.TrainTaskGroup{
 			ObjectMeta: metaObj(name),
 			Spec: trainjobv1alpha1.TrainTaskGroupSpec{
-				Template: trainjobv1alpha1.TrainTaskSpec{Image: sweepImage, Command: []string{"python train.py"}},
+				Template: trainjobv1alpha1.TrainTaskSpec{Image: sweepImage, Command: []string{testTrainCommand}},
 				Sweep: &trainjobv1alpha1.TrainSweepSpec{
 					Strategy:  trainjobv1alpha1.SweepStrategyRandom,
 					EnvKeys:   []string{"LR", "WD"},
-					Values:    map[string][]string{"LR": {"1e-4", "3e-4", "1e-3"}, "WD": {"0.0", "0.01", "0.1"}},
+					Values:    map[string][]string{"LR": {testLR1e4, testLR3e4, testLR1e3}, "WD": {"0.0", "0.01", "0.1"}},
 					MaxTrials: &maxTrials,
 					Seed:      7,
 				},
@@ -232,11 +232,11 @@ func TestTrainTaskGroupChildFailureSummary(t *testing.T) {
 	grp := &trainjobv1alpha1.TrainTaskGroup{
 		ObjectMeta: metaObj("fail-grp"),
 		Spec: trainjobv1alpha1.TrainTaskGroupSpec{
-			Template: trainjobv1alpha1.TrainTaskSpec{Image: sweepImage, Command: []string{"python train.py"}},
+			Template: trainjobv1alpha1.TrainTaskSpec{Image: sweepImage, Command: []string{testTrainCommand}},
 			Sweep: &trainjobv1alpha1.TrainSweepSpec{
 				Strategy: trainjobv1alpha1.SweepStrategyGrid,
 				EnvKeys:  []string{"LR"},
-				Values:   map[string][]string{"LR": {"1e-4", "3e-4", "1e-3"}},
+				Values:   map[string][]string{"LR": {testLR1e4, testLR3e4, testLR1e3}},
 			},
 		},
 	}
