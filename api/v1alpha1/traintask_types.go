@@ -94,6 +94,30 @@ type WorkerResources struct {
 	Memory string `json:"memory,omitempty"`
 }
 
+// ModelMountSpec references a warmed ModelHub cache to mount read-only.
+type ModelMountSpec struct {
+	// ModelCache is the ModelCache name to mount.
+	// +kubebuilder:validation:MinLength=1
+	ModelCache string `json:"modelCache"`
+
+	// MountPath is where the cache is mounted; defaults to /models/<modelCache>.
+	// +optional
+	// +kubebuilder:validation:Pattern=`^/[^ ]*$`
+	MountPath string `json:"mountPath,omitempty"`
+
+	// Namespace of the ModelCache; defaults to the TrainTask namespace.
+	// +optional
+	Namespace string `json:"namespace,omitempty"`
+}
+
+// ResolvedModelMount records the mount coordinates a ModelCache resolved to.
+type ResolvedModelMount struct {
+	ModelCache string `json:"modelCache"`
+	ClaimName  string `json:"claimName"`
+	MountPath  string `json:"mountPath"`
+	SubPath    string `json:"subPath,omitempty"`
+}
+
 // StorageMount mounts a PVC into every worker.
 type StorageMount struct {
 	// ClaimName is the PVC to mount.
@@ -184,6 +208,15 @@ type TrainTaskSpec struct {
 	// +kubebuilder:validation:MaxLength=63
 	InstanceType string `json:"instanceType,omitempty"`
 
+	// InstanceTypeRef names a cluster-scoped workspace.scclabs.dev/v1alpha1
+	// InstanceType flavor. The operator resolves it in memory: the flavor wins
+	// for resources (cpu/memory/gpusPerWorker) and gpuType, and contributes its
+	// nodeSelector, toleration and rdma setting. The stored spec keeps the
+	// user's bytes and status.instanceType records the applied flavor.
+	// +optional
+	// +kubebuilder:validation:MaxLength=63
+	InstanceTypeRef string `json:"instanceTypeRef,omitempty"`
+
 	// WorkingDir sets the container's working directory.
 	WorkingDir string `json:"workingDir,omitempty"`
 
@@ -207,6 +240,12 @@ type TrainTaskSpec struct {
 
 	// SharedStorage is mounted read-write into every worker.
 	SharedStorage []StorageMount `json:"sharedStorage,omitempty"`
+
+	// ModelMounts mounts warmed ModelHub caches read-only into every worker.
+	// Each entry resolves a ModelCache to its ready mount coordinates, so the
+	// task does not need to know the underlying claim.
+	// +optional
+	ModelMounts []ModelMountSpec `json:"modelMounts,omitempty"`
 
 	// PublicData is an optional read-only platform dataset mount.
 	PublicData *StorageMount `json:"publicData,omitempty"`
@@ -382,6 +421,16 @@ type TrainTaskStatus struct {
 
 	// ObservedGeneration is the last spec generation reconciled.
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+
+	// InstanceType is the Workspace InstanceType flavor resolved from
+	// spec.instanceTypeRef for the current round.
+	// +optional
+	InstanceType string `json:"instanceType,omitempty"`
+
+	// ModelMounts reports the coordinates each spec.modelMounts entry resolved
+	// to for the current round.
+	// +optional
+	ModelMounts []ResolvedModelMount `json:"modelMounts,omitempty"`
 
 	// Conditions are standard Kubernetes conditions.
 	Conditions []metav1.Condition `json:"conditions,omitempty"`

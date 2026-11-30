@@ -120,6 +120,12 @@ func validateRunIDFrozenFields(oldSpec, newSpec *trainjobv1alpha1.TrainTaskSpec)
 	if oldSpec.InstanceType != newSpec.InstanceType {
 		errs = append(errs, field.Forbidden(specPath.Child("instanceType"), "instanceType "+msg))
 	}
+	if oldSpec.InstanceTypeRef != newSpec.InstanceTypeRef {
+		errs = append(errs, field.Forbidden(specPath.Child("instanceTypeRef"), "instanceTypeRef "+msg))
+	}
+	if !reflect.DeepEqual(oldSpec.ModelMounts, newSpec.ModelMounts) {
+		errs = append(errs, field.Forbidden(specPath.Child("modelMounts"), "modelMounts "+msg))
+	}
 	if oldSpec.WorkingDir != newSpec.WorkingDir {
 		errs = append(errs, field.Forbidden(specPath.Child("workingDir"), "workingDir "+msg))
 	}

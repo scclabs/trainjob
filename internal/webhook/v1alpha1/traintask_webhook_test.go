@@ -262,6 +262,12 @@ func TestUpdateFreezesStructuralFieldsWithinARun(t *testing.T) {
 		"queueName":  func(tk *trainjobv1alpha1.TrainTask) { tk.Spec.QueueName = "gpu" },
 		"workingDir": func(tk *trainjobv1alpha1.TrainTask) { tk.Spec.WorkingDir = "/app" },
 		"rdma":       func(tk *trainjobv1alpha1.TrainTask) { tk.Spec.RDMA = new(true) },
+		"instanceTypeRef": func(tk *trainjobv1alpha1.TrainTask) {
+			tk.Spec.InstanceTypeRef = "h100-8x"
+		},
+		"modelMounts": func(tk *trainjobv1alpha1.TrainTask) {
+			tk.Spec.ModelMounts = []trainjobv1alpha1.ModelMountSpec{{ModelCache: "qwen2"}}
+		},
 		"env": func(tk *trainjobv1alpha1.TrainTask) {
 			tk.Spec.Env = []corev1.EnvVar{{Name: "FOO", Value: "bar"}}
 		},
