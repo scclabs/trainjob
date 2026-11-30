@@ -9,7 +9,7 @@ cmd/main.go                    Manager 入口（注册控制器、只读 UI 看�
 api/v1alpha1/*_types.go        TrainTask、TrainTaskGroup、BenchmarkSuite CRD Schema（+kubebuilder 标记）
 api/v1alpha1/zz_generated.*    自动生成文件（严禁手动编辑）
 internal/controller/*          控制器调谐逻辑（训练轮次管理、Kueue 队列状态同步、Benchmark 压测与超参扫描）
-internal/webhook/*             准入默认值填充与不可变字段校验 Webhook
+internal/webhook/*             准入校验（不可变字段等）Webhook
 config/crd/bases/*             生成的 CRD 清单（严禁手动编辑）
 config/rbac/role.yaml          生成的 RBAC 清单（严禁手动编辑）
 charts/trainjob/               Helm Chart（含 crd、deployment、ingress、webhook 与 cert-manager 集成）
@@ -17,7 +17,8 @@ charts/trainjob/               Helm Chart（含 crd、deployment、ingress、web
 
 ## 核心开发规则
 
-- **严禁直接修改自动生成文件**：`config/crd/bases/*.yaml`、`config/rbac/role.yaml`、`config/webhook/manifests.yaml`、`**/zz_generated.*.go`。修改 `*_types.go` 或标记后执行 `make manifests generate`（自动同步更新 `charts/trainjob/templates/crd.yaml`）。
+- **严禁直接修改自动生成文件**：`config/crd/bases/*.yaml`、`config/rbac/role.yaml`、`**/zz_generated.*.go`。修改 `*_types.go` 或标记后执行 `make manifests generate`（自动同步更新 `charts/trainjob/templates/crd.yaml`）。
+- **Webhook 启用方式**：`config/default/kustomization.yaml` 中 webhook 相关段落默认被注释，`make deploy` 部署的管理器不接线 admission webhook；webhook 实际由 Helm Chart 渲染（`charts/trainjob/templates/webhook.yaml`，需 cert-manager 签发证书），可用 `webhook.enabled=false` 关闭；集群装不上 cert-manager（`webhook.certManager.enabled=false`）时证书无法签发，同样应关闭 webhook。
 - **Kueue `suspend` 语义**：当集群存在 Kueue 准入 Webhook 将初始 `TrainJob.spec.suspend` 置为 `true` 时，`TrainTask` 必须保持并转换至 `PhaseQueued`，严禁误判为 `ReasonPreempted`。
 - **遵循 Kubernetes 日志规范**：日志首字母大写、结尾不加句号、明确指明对象类型、键值对成对平衡。
 
