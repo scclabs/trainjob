@@ -109,8 +109,9 @@ spec:
                           type: string
                         env:
                           description: |-
-                            Env is injected into every worker. Values matching the sensitive pattern
-                            (KEY / TOKEN / SECRET / PASS) are masked in the UI, not in the pod.
+                            Env is injected into every worker pod as-is, including credentials, so do
+                            not place plaintext secrets in this user-readable field. The read-only UI
+                            does not render Env.
                           items:
                             description: EnvVar represents an environment variable
                               present in a Container.
@@ -666,8 +667,9 @@ spec:
                     type: string
                   env:
                     description: |-
-                      Env is injected into every worker. Values matching the sensitive pattern
-                      (KEY / TOKEN / SECRET / PASS) are masked in the UI, not in the pod.
+                      Env is injected into every worker pod as-is, including credentials, so do
+                      not place plaintext secrets in this user-readable field. The read-only UI
+                      does not render Env.
                     items:
                       description: EnvVar represents an environment variable present
                         in a Container.

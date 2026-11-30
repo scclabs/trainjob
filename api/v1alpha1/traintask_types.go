@@ -197,8 +197,9 @@ type TrainTaskSpec struct {
 	// Tolerations are applied to every worker pod.
 	Tolerations []corev1.Toleration `json:"tolerations,omitempty"`
 
-	// Env is injected into every worker. Values matching the sensitive pattern
-	// (KEY / TOKEN / SECRET / PASS) are masked in the UI, not in the pod.
+	// Env is injected into every worker pod as-is, including credentials, so do
+	// not place plaintext secrets in this user-readable field. The read-only UI
+	// does not render Env.
 	Env []corev1.EnvVar `json:"env,omitempty"`
 
 	// EnvFrom populates environment variables from ConfigMaps or Secrets.
