@@ -165,7 +165,7 @@ func TestTrainTaskGroupGetErrorAfterAlreadyExists(t *testing.T) {
 				if _, ok := obj.(*trainjobv1alpha1.TrainTask); ok {
 					createHits++
 					return apierrors.NewAlreadyExists(
-						schema.GroupResource{Group: trainjobv1alpha1.GroupVersion.Group, Resource: "traintasks"},
+						schema.GroupResource{Group: trainjobv1alpha1.GroupVersion.Group, Resource: trainTaskResource},
 						obj.GetName())
 				}
 				return cl.Create(ctx, obj, opts...)

@@ -51,6 +51,10 @@ func testScheme(t *testing.T) *runtime.Scheme {
 // fixedNow keeps metering math deterministic.
 const testNamespace = "trainjob"
 
+// trainTaskResource is the plural TrainTask resource name, as it appears in the
+// GroupResource of an injected API error.
+const trainTaskResource = "traintasks"
+
 var fixedNow = time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
 
 func newReconciler(t *testing.T, objs ...client.Object) (*TrainTaskReconciler, client.Client) {
