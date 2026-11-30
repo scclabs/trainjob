@@ -89,6 +89,14 @@ func (r *BenchmarkSuiteReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, r.updateSuiteStatus(ctx, origStatus, &suite)
 	}
 
+	// Prune steps and recorded results that are no longer in workerCounts (a
+	// shrunk ladder) so stale tasks stop consuming quota and no removed rung
+	// pollutes the aggregates. Run before the terminal early return so an
+	// already succeeded suite is trimmed too.
+	if err := r.pruneStepsOutsideCounts(ctx, &suite, counts); err != nil {
+		return ctrl.Result{}, err
+	}
+
 	if suite.Spec.Suspend {
 		if err := r.pauseActiveStep(ctx, &suite, counts); err != nil {
 			return ctrl.Result{}, err
@@ -106,7 +114,7 @@ func (r *BenchmarkSuiteReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 
 	if suite.Status.Phase == trainjobv1alpha1.BenchmarkPhaseFailed ||
 		suite.Status.Phase == trainjobv1alpha1.BenchmarkPhaseSucceeded {
-		return ctrl.Result{}, nil
+		return ctrl.Result{}, r.updateSuiteStatus(ctx, origStatus, &suite)
 	}
 
 	recorded := make(map[int32]trainjobv1alpha1.BenchmarkScaleResult, len(suite.Status.Results))
@@ -220,6 +228,62 @@ func (r *BenchmarkSuiteReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{RequeueAfter: time.Millisecond}, nil
+}
+
+// pruneStepsOutsideCounts deletes step TrainTasks and trims status results whose
+// worker count is no longer in the desired ladder. Only children controlled by
+// this suite instance are touched, so same-named tasks from an earlier suite are
+// left alone. Aggregates are recomputed when anything was removed.
+func (r *BenchmarkSuiteReconciler) pruneStepsOutsideCounts(
+	ctx context.Context,
+	suite *trainjobv1alpha1.BenchmarkSuite,
+	counts []int32,
+) error {
+	logger := log.FromContext(ctx)
+
+	desired := make(map[string]struct{}, len(counts))
+	wanted := make(map[int32]struct{}, len(counts))
+	for _, w := range counts {
+		desired[benchmark.StepTaskName(suite.Name, w)] = struct{}{}
+		wanted[w] = struct{}{}
+	}
+
+	var tasks trainjobv1alpha1.TrainTaskList
+	if err := r.List(ctx, &tasks, client.InNamespace(suite.Namespace),
+		client.MatchingLabels{BenchmarkSuiteLabel: suite.Name}); err != nil {
+		return err
+	}
+	changed := false
+	for i := range tasks.Items {
+		tk := &tasks.Items[i]
+		if _, ok := desired[tk.Name]; ok {
+			continue
+		}
+		if !metav1.IsControlledBy(tk, suite) {
+			continue
+		}
+		if err := r.Delete(ctx, tk); err != nil && !apierrors.IsNotFound(err) {
+			return err
+		}
+		changed = true
+		logger.V(1).Info("Pruned benchmark step outside workerCounts",
+			"suite", suite.Name, "task", tk.Name)
+	}
+
+	kept := suite.Status.Results[:0]
+	for _, res := range suite.Status.Results {
+		if _, ok := wanted[res.Workers]; ok {
+			kept = append(kept, res)
+		}
+	}
+	if len(kept) != len(suite.Status.Results) {
+		suite.Status.Results = kept
+		changed = true
+	}
+	if changed {
+		recomputeBenchmarkAggregates(suite)
+	}
+	return nil
 }
 
 func (r *BenchmarkSuiteReconciler) pauseActiveStep(
