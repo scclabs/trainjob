@@ -39,3 +39,5 @@ GOTOOLCHAIN=go1.27.0 bin/golangci-lint run
 ## 发布工作流
 
 推送 `v<major>.<minor>.<patch>` 标签将触发 `.github/workflows/release.yml` 构建并推送多架构容器镜像 `ghcr.io/scclabs/trainjob:<version>` 与 OCI Helm Chart `oci://ghcr.io/scclabs/charts/trainjob:<version>`。
+
+发版后需同步更新 `charts/trainjob/Chart.yaml` 的 `version` 与 `appVersion` 至该标签版本，避免仓库内 chart（`helm template`/`helm install ./charts/trainjob`）仍指向旧镜像 tag 与旧版本号。
