@@ -282,6 +282,97 @@ func TestTrainTaskGroupChildFailureSummary(t *testing.T) {
 	}
 }
 
+func TestTrainTaskGroupPruneRemovedMembers(t *testing.T) {
+	keepSpec := trainjobv1alpha1.TrainTaskSpec{Command: []string{"python train.py --arch keep"}}
+	dropSpec := trainjobv1alpha1.TrainTaskSpec{Command: []string{"python train.py --arch drop"}}
+	grp := &trainjobv1alpha1.TrainTaskGroup{
+		ObjectMeta: metaObj("prune-members"),
+		Spec: trainjobv1alpha1.TrainTaskGroupSpec{
+			Template: trainjobv1alpha1.TrainTaskSpec{
+				Image:        sweepImage,
+				Command:      []string{testTrainCommand},
+				InstanceType: testInstanceType,
+			},
+			Members: []trainjobv1alpha1.TrainTaskGroupMember{
+				{Name: "keep", Spec: keepSpec},
+				{Name: "drop", Spec: dropSpec},
+			},
+		},
+	}
+	r, c := newGroupReconciler(t, grp)
+	reconcileGroup(t, r, "prune-members")
+	if n := len(listGroupTasks(t, c)); n != 2 {
+		t.Fatalf("created %d TrainTasks, want 2", n)
+	}
+
+	g := getGroup(t, c, "prune-members")
+	g.Spec.Members = []trainjobv1alpha1.TrainTaskGroupMember{{Name: "keep", Spec: keepSpec}}
+	if err := c.Update(context.Background(), g); err != nil {
+		t.Fatalf("update group members: %v", err)
+	}
+	reconcileGroup(t, r, "prune-members")
+
+	names := map[string]bool{}
+	for _, tk := range listGroupTasks(t, c) {
+		names[tk.Name] = true
+	}
+	keepName := sweep.MemberName("prune-members", "keep")
+	dropName := sweep.MemberName("prune-members", "drop")
+	if !names[keepName] {
+		t.Fatalf("kept member child %s was pruned", keepName)
+	}
+	if names[dropName] {
+		t.Fatalf("removed member child %s still exists", dropName)
+	}
+	if n := len(names); n != 1 {
+		t.Fatalf("have %d children after prune, want 1", n)
+	}
+}
+
+func TestTrainTaskGroupPruneShrunkSweep(t *testing.T) {
+	grp := &trainjobv1alpha1.TrainTaskGroup{
+		ObjectMeta: metaObj("prune-sweep"),
+		Spec: trainjobv1alpha1.TrainTaskGroupSpec{
+			Template: trainjobv1alpha1.TrainTaskSpec{Image: sweepImage, Command: []string{testTrainCommand}},
+			Sweep: &trainjobv1alpha1.TrainSweepSpec{
+				Strategy: trainjobv1alpha1.SweepStrategyGrid,
+				EnvKeys:  []string{"LR"},
+				Values:   map[string][]string{"LR": {testLR1e4, testLR3e4}},
+			},
+		},
+	}
+	r, c := newGroupReconciler(t, grp)
+	reconcileGroup(t, r, "prune-sweep")
+	if n := len(listGroupTasks(t, c)); n != 2 {
+		t.Fatalf("created %d TrainTasks, want 2", n)
+	}
+
+	one := int32(1)
+	g := getGroup(t, c, "prune-sweep")
+	g.Spec.Sweep.MaxTrials = &one
+	if err := c.Update(context.Background(), g); err != nil {
+		t.Fatalf("shrink sweep maxTrials: %v", err)
+	}
+	reconcileGroup(t, r, "prune-sweep")
+
+	names := map[string]bool{}
+	for _, tk := range listGroupTasks(t, c) {
+		names[tk.Name] = true
+	}
+	if !names[sweep.TrialName("prune-sweep", 0)] {
+		t.Fatalf("retained trial t-0 was pruned")
+	}
+	if names[sweep.TrialName("prune-sweep", 1)] {
+		t.Fatalf("trial t-1 still exists after shrinking the sweep")
+	}
+	if n := len(names); n != 1 {
+		t.Fatalf("have %d children after shrink, want 1", n)
+	}
+	if gg := getGroup(t, c, "prune-sweep"); gg.Status.TotalTasks != 1 {
+		t.Fatalf("status.totalTasks = %d, want 1", gg.Status.TotalTasks)
+	}
+}
+
 func metaObj(name string) metav1.ObjectMeta {
 	return metav1.ObjectMeta{Name: name, Namespace: testNamespace}
 }
