@@ -38,10 +38,33 @@ helm install trainjob oci://ghcr.io/scclabs/charts/trainjob \
 | `webhook.certManager.enabled` | bool | `true` | 用 cert-manager 签发并注入 CA |
 | `webhook.certManager.issuerRef` | object | `selfsigned-cluster-issuer` | 签发 webhook 证书的 issuer |
 | `crds.install` | bool | `true` | 随 release 安装/升级 CRD |
-| `ingress.enabled` | bool | `true` | 创建 Ingress |
+| `crds.keep` | bool | `true` | `helm uninstall` 时保留 CRD |
+| `ingress.enabled` | bool | `true` | 创建 Ingress（还需 `ui.enabled`） |
 | `ingress.className` | string | `nginx` | IngressClass |
 | `ingress.host` | string | `trainjob.scclabs.dev` | 看板域名 |
+| `ingress.tls.enabled` | bool | `true` | 给 Ingress 配 TLS，证书由 cert-manager 签发 |
 | `ingress.tls.issuerRef` | object | `selfsigned-cluster-issuer` | Ingress 证书 issuer |
+
+## 不使用 cert-manager
+
+`webhook.certManager.enabled=true` 会渲染一个 `cert-manager.io/v1` `Certificate`，并用
+`cert-manager.io/inject-ca-from` 给 ValidatingWebhookConfiguration 注入 CA；
+`ingress.tls.enabled=true` 会给 Ingress 打 `cert-manager.io/issuer-*` 注解。二者都要求集群已装
+cert-manager 且存在 values 引用的 ClusterIssuer（`selfsigned-cluster-issuer` 由集群提供，
+chart 不创建）。
+
+没有 cert-manager 时：
+
+```bash
+helm install trainjob oci://ghcr.io/scclabs/charts/trainjob \
+  --namespace trainjob-system --create-namespace \
+  --set webhook.enabled=false --set ingress.enabled=false
+```
+
+此时没有准入校验（env 名、保留变量、挂载路径、同 `runID` 下改 `image`/`command` 都不再被拦截；
+默认 `failurePolicy: Ignore` 不会阻塞创建），看板只能 port-forward：`kubectl -n trainjob-system
+port-forward svc/trainjob-ui 8082:80`。若有 ingress controller，也可只关 TLS：
+`--set ingress.tls.enabled=false`。
 
 ## 卸载
 
@@ -49,8 +72,16 @@ helm install trainjob oci://ghcr.io/scclabs/charts/trainjob \
 helm uninstall trainjob -n trainjob-system
 ```
 
-CRD 带 `helm.sh/resource-policy: keep`，会随 TrainTask 数据保留；确认不再需要时手动删除：
+`crds.keep=true` 时 3 个 CRD（`traintasks`、`traintaskgroups`、`benchmarksuites`
+`.trainjob.scclabs.dev`）都带 `helm.sh/resource-policy: keep`，`helm uninstall` 不删除它们。
+确认不再需要时手动删除：
 
 ```bash
-kubectl delete crd traintasks.trainjob.scclabs.dev
+kubectl delete crd \
+  traintasks.trainjob.scclabs.dev \
+  traintaskgroups.trainjob.scclabs.dev \
+  benchmarksuites.trainjob.scclabs.dev
 ```
+
+删除 CRD 会删除集群上所有命名空间中的对应对象；想在卸载时一并清掉，安装时用
+`--set crds.keep=false`。

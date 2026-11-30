@@ -56,9 +56,12 @@ helm install trainjob oci://ghcr.io/scclabs/charts/trainjob \
 ```
 
 前置条件：集群里装好 **Kubeflow Trainer v2**（提供 `TrainingRuntime` / `TrainJob` CRD）
-与 **JobSet**。需要排队与成组调度时装 **Kueue** 并开启
-`trainer.kubeflow.org/trainjob` 集成（已在 Kueue v0.18 上验证）；不装 Kueue 也能用 ——
-任务的 `TrainJob` 直接以 unsuspended 创建，由调度器排队，但没有配额与整任务准入。
+与 **JobSet**。需要排队与成组调度时装 **Kueue**，并在 Kueue 配置的
+`integrations.frameworks` 中开启 `trainer.kubeflow.org/trainjob`（Kueue 内置的 Trainer v2
+集成）。已在 Kueue **v0.20.2** 上验证：该版本 Kueue 的 CRD 只 serve
+`kueue.x-k8s.io/v1beta2`（`v1beta1` 已不 serve），`examples/kueue/queues.yaml` 也使用
+v1beta2；更早的 Kueue 版本未验证。不装 Kueue 也能用 —— 任务的 `TrainJob` 直接以
+unsuspended 创建，由调度器排队，但没有配额与整任务准入。
 
 主要 values：
 
@@ -74,8 +77,39 @@ helm install trainjob oci://ghcr.io/scclabs/charts/trainjob \
 | `controller.defaultMasterPort` | `29500` | 默认 `MASTER_PORT` |
 | `controller.defaultTTLSecondsAfterFinished` | `-1` | 完成后清理底层轮次资源的默认 TTL（秒）；负数禁用 |
 | `webhook.enabled` | `true` | TrainTask 校验（默认 `failurePolicy: Ignore`，不会阻塞创建） |
-| `ingress.host` / `ingress.tls` | `trainjob.scclabs.dev` / 自签 issuer | 看板入口 |
+| `webhook.certManager.enabled` | `true` | 用 cert-manager 签发 Webhook 证书并注入 CA |
+| `ingress.enabled` | `true` | 创建看板 Ingress（还需 `ui.enabled` 与 ingress controller） |
+| `ingress.host` / `ingress.tls.enabled` | `trainjob.scclabs.dev` / `true` | 看板入口；TLS 证书默认由 cert-manager 签发 |
 | `crds.install` | `true` | 随 release 安装并升级 CRD |
+| `crds.keep` | `true` | `helm uninstall` 时保留 CRD（见「卸载」） |
+
+### 没有 cert-manager 时
+
+chart 默认 `webhook.certManager.enabled=true`、`ingress.tls.enabled=true`。前者渲染
+`cert-manager.io/v1` 的 `Certificate`，并用 `cert-manager.io/inject-ca-from` 注解给
+ValidatingWebhookConfiguration 注入 CA；后者给 Ingress 打 `cert-manager.io/issuer-*` 注解
+并引用 `trainjob-tls` secret。两者都要求集群已装 cert-manager，且存在 values 引用的
+`selfsigned-cluster-issuer` ClusterIssuer（chart 只创建 `Certificate`，不创建 ClusterIssuer）。
+
+集群没有 cert-manager 时，安装时关掉这两条路径：
+
+```bash
+helm install trainjob oci://ghcr.io/scclabs/charts/trainjob \
+  --namespace trainjob-system --create-namespace \
+  --set webhook.enabled=false --set ingress.enabled=false
+```
+
+后果：
+
+- **没有准入 Webhook**：TrainTask 不再校验 env 名、保留变量与挂载路径，也不再阻止在同一
+  `runID` 下修改 `image` / `command`，非法 spec 要到调谐阶段才暴露。Webhook 默认
+  `failurePolicy: Ignore`，所以即使保留 Webhook 而证书不可用，创建也不会被阻塞，只是校验被跳过。
+- **没有 Ingress**：看板改用 port-forward；也可以在集群有 ingress controller 时保留 Ingress
+  并关掉 TLS（`--set ingress.tls.enabled=false`）：
+
+  ```bash
+  kubectl -n trainjob-system port-forward svc/trainjob-ui 8082:80
+  ```
 
 ### 队列（Kueue）
 
@@ -102,6 +136,24 @@ spec:
 - 准入后排队时长清零，`Starting` 的 15 分钟启动超时从准入开始计；
 - Kueue 抢占（把已准入的 `TrainJob` 重新 suspend）按**抢占**计：走抢占预算
   （`maxPreemptions`），不消耗用户的重启预算，下一轮重新排队。
+
+## 卸载
+
+`crds.keep` 默认为 `true`，chart 会给 3 个 CRD（`traintasks`、`traintaskgroups`、
+`benchmarksuites`，组 `trainjob.scclabs.dev`）打上 `helm.sh/resource-policy: keep`，
+因此 `helm uninstall` **不会删除 CRD**，它们连同 TrainTask / TrainTaskGroup / BenchmarkSuite
+数据一起保留。确认不再需要这些数据时手动删除：
+
+```bash
+helm uninstall trainjob -n trainjob-system
+kubectl delete crd \
+  traintasks.trainjob.scclabs.dev \
+  traintaskgroups.trainjob.scclabs.dev \
+  benchmarksuites.trainjob.scclabs.dev
+```
+
+删除 CRD 会连带删除集群上**所有命名空间**中的这三类对象，删除前先导出要保留的 spec。
+若希望卸载时连数据一起清掉，可在安装时 `--set crds.keep=false`。
 
 ## 使用
 
