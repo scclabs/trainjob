@@ -117,9 +117,13 @@ func (r *BenchmarkSuiteReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, r.updateSuiteStatus(ctx, origStatus, &suite)
 	}
 
+	// Only a succeeded rung advances the ladder. A failed rung stays recorded
+	// but is selected again, so a resume retries it instead of skipping it.
 	recorded := make(map[int32]trainjobv1alpha1.BenchmarkScaleResult, len(suite.Status.Results))
 	for _, res := range suite.Status.Results {
-		recorded[res.Workers] = res
+		if res.Phase == trainjobv1alpha1.PhaseSucceeded {
+			recorded[res.Workers] = res
+		}
 	}
 
 	nextIdx := -1
@@ -180,6 +184,14 @@ func (r *BenchmarkSuiteReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, r.updateSuiteStatus(ctx, origStatus, &suite)
 	}
 
+	retried, err := r.retryStaleStep(ctx, &suite, origStatus, targetWorkers, &child)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if retried {
+		return ctrl.Result{RequeueAfter: time.Millisecond}, nil
+	}
+
 	if !child.Status.Phase.IsTerminal() {
 		suite.Status.Phase = trainjobv1alpha1.BenchmarkPhaseRunning
 		return ctrl.Result{}, r.updateSuiteStatus(ctx, origStatus, &suite)
@@ -195,7 +207,7 @@ func (r *BenchmarkSuiteReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 			stepResult.Metric = m
 		}
 	}
-	suite.Status.Results = append(suite.Status.Results, stepResult)
+	recordStepResult(&suite, stepResult)
 	recomputeBenchmarkAggregates(&suite)
 
 	if child.Status.Phase != trainjobv1alpha1.PhaseSucceeded {
@@ -309,6 +321,63 @@ func (r *BenchmarkSuiteReconciler) pauseActiveStep(
 		}
 	}
 	return nil
+}
+
+// retryStaleStep reports whether the selected rung is a recorded failure that
+// needs a fresh task. A resumed suite reaches the failed rung again; its stale
+// terminal step is deleted and the suite marked Running so the next reconcile
+// rebuilds it. A step already re-running, or already gone, is left alone.
+func (r *BenchmarkSuiteReconciler) retryStaleStep(
+	ctx context.Context,
+	suite *trainjobv1alpha1.BenchmarkSuite,
+	origStatus *trainjobv1alpha1.BenchmarkSuiteStatus,
+	targetWorkers int32,
+	child *trainjobv1alpha1.TrainTask,
+) (bool, error) {
+	if !hasFailedResult(suite, targetWorkers) {
+		return false, nil
+	}
+	if child.DeletionTimestamp.IsZero() &&
+		(!child.Status.Phase.IsTerminal() || child.Status.Phase == trainjobv1alpha1.PhaseSucceeded) {
+		return false, nil
+	}
+	if err := r.Delete(ctx, child); err != nil && !apierrors.IsNotFound(err) {
+		return false, err
+	}
+	suite.Status.Phase = trainjobv1alpha1.BenchmarkPhaseRunning
+	meta.SetStatusCondition(&suite.Status.Conditions, metav1.Condition{
+		Type:               condBenchmarkReady,
+		Status:             metav1.ConditionFalse,
+		Reason:             "RunningStep",
+		Message:            "Retrying failed benchmark step",
+		ObservedGeneration: suite.Generation,
+	})
+	return true, r.updateSuiteStatus(ctx, origStatus, suite)
+}
+
+// hasFailedResult reports whether the rung has a recorded result that did not
+// succeed, i.e. it is awaiting or undergoing a retry.
+func hasFailedResult(suite *trainjobv1alpha1.BenchmarkSuite, workers int32) bool {
+	for i := range suite.Status.Results {
+		if suite.Status.Results[i].Workers == workers &&
+			suite.Status.Results[i].Phase != trainjobv1alpha1.PhaseSucceeded {
+			return true
+		}
+	}
+	return false
+}
+
+// recordStepResult overwrites a rung's prior entry in place so Results stays
+// ordered by workers and the baseline rung does not move; it appends only on
+// first sight of the rung.
+func recordStepResult(suite *trainjobv1alpha1.BenchmarkSuite, stepResult trainjobv1alpha1.BenchmarkScaleResult) {
+	for i := range suite.Status.Results {
+		if suite.Status.Results[i].Workers == stepResult.Workers {
+			suite.Status.Results[i] = stepResult
+			return
+		}
+	}
+	suite.Status.Results = append(suite.Status.Results, stepResult)
 }
 
 func (r *BenchmarkSuiteReconciler) readStepMetric(
