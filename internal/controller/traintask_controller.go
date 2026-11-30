@@ -131,6 +131,7 @@ type TrainTaskReconciler struct {
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 // +kubebuilder:rbac:groups=workspace.scclabs.dev,resources=instancetypes,verbs=get;list;watch
+// +kubebuilder:rbac:groups=modelhub.scclabs.dev,resources=modelcaches,verbs=get;list;watch
 
 // Reconcile drives one TrainTask through its lifecycle.
 func (r *TrainTaskReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -242,6 +243,13 @@ func (r *TrainTaskReconciler) reconcile(ctx context.Context, task *trainjobv1alp
 	// and resumes as soon as the reference resolves.
 	if err := r.resolveInstanceType(ctx, task); err != nil {
 		r.markInstanceTypeFailed(task, err)
+		return ctrl.Result{}, nil
+	}
+
+	// Model caches resolve to read-only PVC mounts on the in-memory spec, so a
+	// cache that is still warming holds the task instead of starting workers
+	// without their model.
+	if !r.resolveModelMounts(ctx, task) {
 		return ctrl.Result{}, nil
 	}
 
@@ -1286,6 +1294,12 @@ func (r *TrainTaskReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		flavor := &unstructured.Unstructured{}
 		flavor.SetGroupVersionKind(render.InstanceTypeGVK)
 		builder = builder.Watches(flavor, handler.EnqueueRequestsFromMapFunc(r.tasksForInstanceType))
+	}
+	// Likewise for the optional ModelHub caches behind spec.modelMounts.
+	if _, err := mgr.GetRESTMapper().RESTMapping(ModelCacheGVK.GroupKind()); err == nil {
+		cache := &unstructured.Unstructured{}
+		cache.SetGroupVersionKind(ModelCacheGVK)
+		builder = builder.Watches(cache, handler.EnqueueRequestsFromMapFunc(r.tasksForModelCache))
 	}
 	return builder.Named("traintask").Complete(r)
 }

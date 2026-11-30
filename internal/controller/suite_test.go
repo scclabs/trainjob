@@ -51,6 +51,9 @@ func testScheme(t *testing.T) *runtime.Scheme {
 	s.AddKnownTypeWithName(render.InstanceTypeGVK, &unstructured.Unstructured{})
 	s.AddKnownTypeWithName(
 		render.InstanceTypeGVK.GroupVersion().WithKind("InstanceTypeList"), &unstructured.UnstructuredList{})
+	// ModelHub caches behind spec.modelMounts are read as unstructured too.
+	s.AddKnownTypeWithName(ModelCacheGVK, &unstructured.Unstructured{})
+	s.AddKnownTypeWithName(ModelCacheGVK.GroupVersion().WithKind("ModelCacheList"), &unstructured.UnstructuredList{})
 	return s
 }
 

@@ -36,6 +36,7 @@ import (
 const (
 	testFlavorName = "h100-8x"
 	testGPUKey     = "nvidia.com/gpu"
+	testNameKey    = "name"
 )
 
 // freshTask is a TrainTask that has not started a round yet.
@@ -50,7 +51,7 @@ func flavor(name string) *unstructured.Unstructured {
 	obj := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "workspace.scclabs.dev/v1alpha1",
 		"kind":       "InstanceType",
-		"metadata":   map[string]any{"name": name},
+		"metadata":   map[string]any{testNameKey: name},
 		"spec": map[string]any{
 			"cpu":          int64(64),
 			"memory":       "512Gi",

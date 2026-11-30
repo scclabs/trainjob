@@ -398,6 +398,32 @@ spec:
                 maximum: 65535
                 minimum: 1024
                 type: integer
+              modelMounts:
+                description: |-
+                  ModelMounts mounts warmed ModelHub caches read-only into every worker.
+                  Each entry resolves a ModelCache to its ready mount coordinates, so the
+                  task does not need to know the underlying claim.
+                items:
+                  description: ModelMountSpec references a warmed ModelHub cache to
+                    mount read-only.
+                  properties:
+                    modelCache:
+                      description: ModelCache is the ModelCache name to mount.
+                      minLength: 1
+                      type: string
+                    mountPath:
+                      description: MountPath is where the cache is mounted; defaults
+                        to /models/<modelCache>.
+                      pattern: ^/[^ ]*$
+                      type: string
+                    namespace:
+                      description: Namespace of the ModelCache; defaults to the TrainTask
+                        namespace.
+                      type: string
+                  required:
+                  - modelCache
+                  type: object
+                type: array
               nodeSelector:
                 additionalProperties:
                   type: string
@@ -682,6 +708,28 @@ spec:
                   current run.
                 format: int64
                 type: integer
+              modelMounts:
+                description: |-
+                  ModelMounts reports the coordinates each spec.modelMounts entry resolved
+                  to for the current round.
+                items:
+                  description: ResolvedModelMount records the mount coordinates a
+                    ModelCache resolved to.
+                  properties:
+                    claimName:
+                      type: string
+                    modelCache:
+                      type: string
+                    mountPath:
+                      type: string
+                    subPath:
+                      type: string
+                  required:
+                  - claimName
+                  - modelCache
+                  - mountPath
+                  type: object
+                type: array
               nextRoundAfter:
                 description: NextRoundAfter is the earliest time a recovering task
                   may create its next round.
@@ -1251,6 +1299,33 @@ spec:
                           maximum: 65535
                           minimum: 1024
                           type: integer
+                        modelMounts:
+                          description: |-
+                            ModelMounts mounts warmed ModelHub caches read-only into every worker.
+                            Each entry resolves a ModelCache to its ready mount coordinates, so the
+                            task does not need to know the underlying claim.
+                          items:
+                            description: ModelMountSpec references a warmed ModelHub
+                              cache to mount read-only.
+                            properties:
+                              modelCache:
+                                description: ModelCache is the ModelCache name to
+                                  mount.
+                                minLength: 1
+                                type: string
+                              mountPath:
+                                description: MountPath is where the cache is mounted;
+                                  defaults to /models/<modelCache>.
+                                pattern: ^/[^ ]*$
+                                type: string
+                              namespace:
+                                description: Namespace of the ModelCache; defaults
+                                  to the TrainTask namespace.
+                                type: string
+                            required:
+                            - modelCache
+                            type: object
+                          type: array
                         nodeSelector:
                           additionalProperties:
                             type: string
@@ -1816,6 +1891,32 @@ spec:
                     maximum: 65535
                     minimum: 1024
                     type: integer
+                  modelMounts:
+                    description: |-
+                      ModelMounts mounts warmed ModelHub caches read-only into every worker.
+                      Each entry resolves a ModelCache to its ready mount coordinates, so the
+                      task does not need to know the underlying claim.
+                    items:
+                      description: ModelMountSpec references a warmed ModelHub cache
+                        to mount read-only.
+                      properties:
+                        modelCache:
+                          description: ModelCache is the ModelCache name to mount.
+                          minLength: 1
+                          type: string
+                        mountPath:
+                          description: MountPath is where the cache is mounted; defaults
+                            to /models/<modelCache>.
+                          pattern: ^/[^ ]*$
+                          type: string
+                        namespace:
+                          description: Namespace of the ModelCache; defaults to the
+                            TrainTask namespace.
+                          type: string
+                      required:
+                      - modelCache
+                      type: object
+                    type: array
                   nodeSelector:
                     additionalProperties:
                       type: string

@@ -265,6 +265,9 @@ func TestUpdateFreezesStructuralFieldsWithinARun(t *testing.T) {
 		"instanceTypeRef": func(tk *trainjobv1alpha1.TrainTask) {
 			tk.Spec.InstanceTypeRef = "h100-8x"
 		},
+		"modelMounts": func(tk *trainjobv1alpha1.TrainTask) {
+			tk.Spec.ModelMounts = []trainjobv1alpha1.ModelMountSpec{{ModelCache: "qwen2"}}
+		},
 		"env": func(tk *trainjobv1alpha1.TrainTask) {
 			tk.Spec.Env = []corev1.EnvVar{{Name: "FOO", Value: "bar"}}
 		},
