@@ -581,6 +581,8 @@ func propagatedLabels(task *trainjobv1alpha1.TrainTask, owned map[string]string)
 		}
 		if task.Spec.InstanceType != "" {
 			out[LabelInstanceType] = task.Spec.InstanceType
+		} else if task.Spec.InstanceTypeRef != "" {
+			out[LabelInstanceType] = task.Spec.InstanceTypeRef
 		}
 	}
 	maps.Copy(out, owned)

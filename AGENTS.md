@@ -21,6 +21,7 @@ charts/trainjob/               Helm Chart（含 crd、deployment、ingress、web
 - **Webhook 启用方式**：`config/default/kustomization.yaml` 中 webhook 相关段落默认被注释，`make deploy` 部署的管理器不接线 admission webhook；webhook 实际由 Helm Chart 渲染（`charts/trainjob/templates/webhook.yaml`，需 cert-manager 签发证书），可用 `webhook.enabled=false` 关闭；集群装不上 cert-manager（`webhook.certManager.enabled=false`）时证书无法签发，同样应关闭 webhook。
 - **Kueue `suspend` 语义**：当集群存在 Kueue 准入 Webhook 将初始 `TrainJob.spec.suspend` 置为 `true` 时，`TrainTask` 必须保持并转换至 `PhaseQueued`，严禁误判为 `ReasonPreempted`。
 - **遵循 Kubernetes 日志规范**：日志首字母大写、结尾不加句号、明确指明对象类型、键值对成对平衡。
+- **`instanceTypeRef` 只读集群级 flavor**：`TrainTask` 通过 `spec.instanceTypeRef` 读取 `workspace.scclabs.dev/v1alpha1` 的 cluster-scoped `InstanceType`，仅在内存中展开 `resources`/`gpuType`/`nodeSelector`/`tolerations`/`rdma` 并以 `status.instanceType` 回写；不得改写用户 spec，引用失效时以 `InstanceTypeReady=False/InstanceTypeUnavailable` 挂起且不创建 `TrainingRuntime`。它与其它 worker 规格字段一样必须列入 webhook 的 `runID` 冻结清单，新增调度字段时同步 `internal/render/instancetype.go`。
 
 ## 常用校验命令
 

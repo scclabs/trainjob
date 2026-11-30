@@ -30,6 +30,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -129,6 +130,7 @@ type TrainTaskReconciler struct {
 // +kubebuilder:rbac:groups="",resources=nodes,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
+// +kubebuilder:rbac:groups=workspace.scclabs.dev,resources=instancetypes,verbs=get;list;watch
 
 // Reconcile drives one TrainTask through its lifecycle.
 func (r *TrainTaskReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -231,6 +233,16 @@ func (r *TrainTaskReconciler) reconcile(ctx context.Context, task *trainjobv1alp
 	// Terminal states are final until a new RUN_ID or a continue action.
 	if task.Status.Phase.IsTerminal() {
 		return r.maybeCleanupTTL(ctx, task, now), nil
+	}
+
+	// The flavor seeds worker shape, scheduling and metering in memory only.
+	// spec.instanceTypeRef is frozen for the life of a run, so a broken
+	// reference only happens at creation, on re-run, or when the flavor is
+	// removed; holding here keeps the task from rendering the wrong hardware
+	// and resumes as soon as the reference resolves.
+	if err := r.resolveInstanceType(ctx, task); err != nil {
+		r.markInstanceTypeFailed(task, err)
+		return ctrl.Result{}, nil
 	}
 
 	round := render.Round{
@@ -1262,14 +1274,20 @@ func (r *TrainTaskReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.Recorder == nil {
 		r.Recorder = mgr.GetEventRecorder("trainjob")
 	}
-	return ctrl.NewControllerManagedBy(mgr).
+	builder := ctrl.NewControllerManagedBy(mgr).
 		For(&trainjobv1alpha1.TrainTask{}).
 		Owns(&trainerv1alpha1.TrainJob{}).
 		Owns(&trainerv1alpha1.TrainingRuntime{}).
 		Watches(&jobsetv1alpha2.JobSet{}, handler.EnqueueRequestsFromMapFunc(r.mapJobSetToTask)).
-		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(r.mapPodToTask)).
-		Named("traintask").
-		Complete(r)
+		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(r.mapPodToTask))
+	// spec.instanceTypeRef is optional: watch flavors only when the workspace
+	// API is installed, because an informer for an absent CRD never syncs.
+	if _, err := mgr.GetRESTMapper().RESTMapping(render.InstanceTypeGVK.GroupKind()); err == nil {
+		flavor := &unstructured.Unstructured{}
+		flavor.SetGroupVersionKind(render.InstanceTypeGVK)
+		builder = builder.Watches(flavor, handler.EnqueueRequestsFromMapFunc(r.tasksForInstanceType))
+	}
+	return builder.Named("traintask").Complete(r)
 }
 
 // mapJobSetToTask maps a JobSet owned by a TrainJob back to its TrainTask.

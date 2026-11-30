@@ -38,6 +38,7 @@ Operator 自己渲染每一轮的 `TrainingRuntime`（而不是复用它人写�
 | 多机 + 8 卡自动 RoCE | worker>1 且每 worker ≥8 卡时自动 `hostNetwork` + `rdma/hca`（可通过 `spec.rdma` 与 `--rdma-resource-name`/`--rdma-per-worker` 覆盖） |
 | Pod 配置与清理 | 支持 `workingDir`、`imagePullSecrets`、`envFrom`、`masterPort`、`terminationGracePeriodSeconds`、`ttlSecondsAfterFinished` |
 | Workspace 与规格联动 | 支持 `spec.instanceType` 注入 `workspace.scclabs.dev/instance-type` 并透传 `workspace.scclabs.dev/*` 与 `kueue.x-k8s.io/*` 元数据 |
+| 机型目录复用 | `spec.instanceTypeRef` 引用 Workspace 的 cluster-scoped `InstanceType`，在内存中展开 CPU/内存/GPU 数/卡型、nodeSelector、toleration 与 RDMA（显式调度字段优先），`status.instanceType` 回写生效机型；引用失效时任务挂起在 `InstanceTypeReady=False/InstanceTypeUnavailable`，不渲染错误规格的 worker |
 | 批量实验 (`TrainTaskGroup`) | 支持显式 `members` 或 `Grid` / `Random` 超参 `sweep`（上限 256 组），支持 `maxParallelism` 并发限流与 `suspend` |
 | 扩展基准测试 (`BenchmarkSuite`) | 依次遍历多节点 `workerCounts` 创建 `TrainTask`、解析 `nccl-tests` / JSON 指标并计算扩展效率 |
 | 观测与指标 | `status.workers[]`、`status.conditions`、K8s Events、`/api/tasks` 看板与 Prometheus 指标（`trainjob_tasks`、`trainjob_active_gpus` 等） |
@@ -206,6 +207,20 @@ Queued → Starting → Running → Succeeded
 - `Recovering` 表示本轮已结束、等待下一轮（启动退避最长 60s），`status.round` 自增；
 - 终态为 `Succeeded` / `Failed` / `Stopped` / `Interrupted`；`continue` 可从终态续跑，
   `rerun` 让 `spec.runID` +1 重新开跑。
+
+### 机型引用（`spec.instanceTypeRef`）
+
+```yaml
+spec:
+  instanceTypeRef: h100-8x        # workspace.scclabs.dev/v1alpha1 中集群级 InstanceType
+  nodeSelector:                   # 与机型约束取并集，同名 key 以显式声明为准
+    topology.kubernetes.io/zone: zone-a
+```
+
+- 机型胜出 `resources`（cpu/memory/gpusPerWorker）与 `gpuType`；`rdma: true` 仅在未显式声明 `spec.rdma` 时生效；
+- 仅内存展开，不回写 `spec`；`status.instanceType` 记录本轮实际生效的机型，worker Pod 打 `workspace.scclabs.dev/instance-type` 标签（`spec.instanceType` 优先）；
+- `instanceTypeRef` 与其它 worker 规格一样，只能通过重跑（递增 `spec.runID`）修改；
+- 引用无法解析（机型不存在或未安装 workspace API）时任务不推进、不创建 `TrainingRuntime`，附 `InstanceTypeReady=False / InstanceTypeUnavailable` 条件；机型就绪后自动继续。
 
 只读看板：`/`（任务表、阶段、规模、重启/抢占、节点、计量），`/api/tasks`（同一份数据的 JSON），
 `/healthz`。

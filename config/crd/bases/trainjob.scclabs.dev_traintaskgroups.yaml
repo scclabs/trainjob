@@ -402,6 +402,15 @@ spec:
                             (`workspace.scclabs.dev/instance-type`) on rendered worker pods.
                           maxLength: 63
                           type: string
+                        instanceTypeRef:
+                          description: |-
+                            InstanceTypeRef names a cluster-scoped workspace.scclabs.dev/v1alpha1
+                            InstanceType flavor. The operator resolves it in memory: the flavor wins
+                            for resources (cpu/memory/gpusPerWorker) and gpuType, and contributes its
+                            nodeSelector, toleration and rdma setting. The stored spec keeps the
+                            user's bytes and status.instanceType records the applied flavor.
+                          maxLength: 63
+                          type: string
                         masterPort:
                           description: MasterPort overrides the rendezvous port injected
                             as MASTER_PORT (default 29500).
@@ -956,6 +965,15 @@ spec:
                     description: |-
                       InstanceType optionally records or requests a Workspace InstanceType label
                       (`workspace.scclabs.dev/instance-type`) on rendered worker pods.
+                    maxLength: 63
+                    type: string
+                  instanceTypeRef:
+                    description: |-
+                      InstanceTypeRef names a cluster-scoped workspace.scclabs.dev/v1alpha1
+                      InstanceType flavor. The operator resolves it in memory: the flavor wins
+                      for resources (cpu/memory/gpusPerWorker) and gpuType, and contributes its
+                      nodeSelector, toleration and rdma setting. The stored spec keeps the
+                      user's bytes and status.instanceType records the applied flavor.
                     maxLength: 63
                     type: string
                   masterPort:

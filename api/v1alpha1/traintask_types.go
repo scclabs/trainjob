@@ -184,6 +184,15 @@ type TrainTaskSpec struct {
 	// +kubebuilder:validation:MaxLength=63
 	InstanceType string `json:"instanceType,omitempty"`
 
+	// InstanceTypeRef names a cluster-scoped workspace.scclabs.dev/v1alpha1
+	// InstanceType flavor. The operator resolves it in memory: the flavor wins
+	// for resources (cpu/memory/gpusPerWorker) and gpuType, and contributes its
+	// nodeSelector, toleration and rdma setting. The stored spec keeps the
+	// user's bytes and status.instanceType records the applied flavor.
+	// +optional
+	// +kubebuilder:validation:MaxLength=63
+	InstanceTypeRef string `json:"instanceTypeRef,omitempty"`
+
 	// WorkingDir sets the container's working directory.
 	WorkingDir string `json:"workingDir,omitempty"`
 
@@ -382,6 +391,11 @@ type TrainTaskStatus struct {
 
 	// ObservedGeneration is the last spec generation reconciled.
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+
+	// InstanceType is the Workspace InstanceType flavor resolved from
+	// spec.instanceTypeRef for the current round.
+	// +optional
+	InstanceType string `json:"instanceType,omitempty"`
 
 	// Conditions are standard Kubernetes conditions.
 	Conditions []metav1.Condition `json:"conditions,omitempty"`

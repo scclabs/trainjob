@@ -33,6 +33,9 @@ rules:
   - apiGroups: ["trainjob.scclabs.dev"]
     resources: ["traintasks/status", "traintaskgroups/status", "benchmarksuites/status"]
     verbs: ["get", "patch", "update"]
+  - apiGroups: ["workspace.scclabs.dev"]
+    resources: ["instancetypes"]
+    verbs: ["get", "list", "watch"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
