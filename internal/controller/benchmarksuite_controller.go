@@ -24,6 +24,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -523,8 +524,8 @@ func equalSuiteStatus(a, b *trainjobv1alpha1.BenchmarkSuiteStatus) bool {
 	return a.Phase == b.Phase &&
 		a.CurrentWorkers == b.CurrentWorkers &&
 		a.ObservedGeneration == b.ObservedGeneration &&
-		len(a.Results) == len(b.Results) &&
-		len(a.Conditions) == len(b.Conditions) &&
+		equality.Semantic.DeepEqual(a.Results, b.Results) &&
+		equalConditions(a.Conditions, b.Conditions) &&
 		maps.Equal(map[bool]string{true: fmtBest(a.BestMetric)}, map[bool]string{true: fmtBest(b.BestMetric)})
 }
 

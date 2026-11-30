@@ -18,6 +18,7 @@ package controller
 
 import (
 	"testing"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -140,6 +141,21 @@ func TestEqualGroupStatus(t *testing.T) {
 		f(s)
 		return s
 	}
+	withCond := func(f func(c *metav1.Condition)) *trainjobv1alpha1.TrainTaskGroupStatus {
+		return mutate(func(s *trainjobv1alpha1.TrainTaskGroupStatus) {
+			c := metav1.Condition{
+				Type: condGroupReady, Status: metav1.ConditionTrue, Reason: "Running",
+				Message: "Group tasks synchronized", ObservedGeneration: 2,
+			}
+			f(&c)
+			s.Conditions = []metav1.Condition{c}
+		})
+	}
+	withTime := func(t metav1.Time) *trainjobv1alpha1.TrainTaskGroupStatus {
+		return mutate(func(s *trainjobv1alpha1.TrainTaskGroupStatus) {
+			s.Conditions = []metav1.Condition{{Type: condGroupReady, Status: metav1.ConditionTrue, LastTransitionTime: t}}
+		})
+	}
 	tests := []struct {
 		name string
 		a, b *trainjobv1alpha1.TrainTaskGroupStatus
@@ -158,6 +174,11 @@ func TestEqualGroupStatus(t *testing.T) {
 		{"condition count differs", base(), mutate(func(s *trainjobv1alpha1.TrainTaskGroupStatus) {
 			s.Conditions = []metav1.Condition{{Type: condGroupReady}}
 		}), false},
+		{"condition reason differs", withCond(func(c *metav1.Condition) { c.Reason = "Running" }), withCond(func(c *metav1.Condition) { c.Reason = "Pending" }), false},
+		{"condition message differs", withCond(func(c *metav1.Condition) { c.Message = "a" }), withCond(func(c *metav1.Condition) { c.Message = "b" }), false},
+		{"condition status differs", withCond(func(c *metav1.Condition) { c.Status = metav1.ConditionTrue }), withCond(func(c *metav1.Condition) { c.Status = metav1.ConditionFalse }), false},
+		{"condition type differs", withCond(func(c *metav1.Condition) { c.Type = "Ready" }), withCond(func(c *metav1.Condition) { c.Type = "Other" }), false},
+		{"only last transition time differs", withTime(metav1.NewTime(time.Unix(100, 0))), withTime(metav1.NewTime(time.Unix(200, 0))), true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

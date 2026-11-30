@@ -289,7 +289,7 @@ func equalGroupStatus(a, b *trainjobv1alpha1.TrainTaskGroupStatus) bool {
 		a.SucceededTasks == b.SucceededTasks &&
 		a.FailedTasks == b.FailedTasks &&
 		a.ObservedGeneration == b.ObservedGeneration &&
-		len(a.Conditions) == len(b.Conditions)
+		equalConditions(a.Conditions, b.Conditions)
 }
 
 func applyRunControl(spec *trainjobv1alpha1.TrainTaskSpec, run bool) {
