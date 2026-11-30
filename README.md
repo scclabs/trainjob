@@ -170,7 +170,7 @@ helm template tp charts/trainjob --namespace trainjob-system
 
 测试分两层：`internal/render` 校验渲染出的 pod/runtime 规格（RDMA、`/dev/shm`、环境变量、
 亲和性、存储、命令），`internal/controller` 用 fake client 跑状态机（抢占计数、预算耗尽、
-计量与最长运行时长、FIFO 准入、节点隔离、停止/继续/重跑）。
+计量与最长运行时长、Kueue 排队与准入（suspend 语义）、排队超时、节点隔离（FIFO 淘汰）、停止/继续/重跑）。
 
 ## 许可
 
