@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -172,6 +173,9 @@ func (r *TrainTaskReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 
 	result, err := r.reconcile(ctx, &task, now)
 	if err != nil {
+		if errors.Is(err, errStatusConflict) {
+			return ctrl.Result{RequeueAfter: time.Second}, nil
+		}
 		return ctrl.Result{}, err
 	}
 
@@ -251,9 +255,8 @@ func (r *TrainTaskReconciler) reconcile(ctx context.Context, task *trainjobv1alp
 		// (preemption / eviction), not by us: charge the preemption budget.
 		if task.Status.StartedRound == round.Round && round.Round > 0 {
 			// finishRound charges the preemption budget for ReasonPreempted.
-			r.event(task, corev1.EventTypeWarning, "Preempted",
+			return r.finishRound(ctx, task, round, now, trainjobv1alpha1.ReasonPreempted,
 				fmt.Sprintf("round %d was removed by the platform", round.Round))
-			return r.finishRound(ctx, task, round, now, trainjobv1alpha1.ReasonPreempted, false)
 		}
 		return r.startOrQueue(ctx, task, round, now)
 	case err != nil:
@@ -389,7 +392,10 @@ func (r *TrainTaskReconciler) observeRound(ctx context.Context, task *trainjobv1
 	// suspended TrainJob has no worker pods yet, so nothing is starting: keeping
 	// the task Queued keeps the queue timeout running and the startup timeout
 	// stopped.
-	if task.Status.Phase == trainjobv1alpha1.PhaseQueued || task.Status.Phase == "" {
+	// A Recovering task whose round is still suspended means the status write that
+	// opened this round was lost: the TrainJob was created, not preempted.
+	if task.Status.Phase == trainjobv1alpha1.PhaseQueued || task.Status.Phase == "" ||
+		(task.Status.Phase == trainjobv1alpha1.PhaseRecovering && suspended(tj)) {
 		if suspended(tj) {
 			if task.Status.QueuedSince == nil {
 				task.Status.QueuedSince = timePtr(now)
@@ -415,8 +421,8 @@ func (r *TrainTaskReconciler) observeRound(ctx context.Context, task *trainjobv1
 	// quota, which is a preemption, not a failure: it spends the preemption
 	// budget and the next round queues again.
 	if suspended(tj) {
-		r.event(task, corev1.EventTypeWarning, "Preempted", "Kueue suspended the TrainJob to reclaim its quota")
-		return r.finishRound(ctx, task, round, now, trainjobv1alpha1.ReasonPreempted, false)
+		return r.finishRound(ctx, task, round, now, trainjobv1alpha1.ReasonPreempted,
+			"Kueue suspended the TrainJob to reclaim its quota")
 	}
 
 	r.refreshWorkers(task, pods)
@@ -429,33 +435,42 @@ func (r *TrainTaskReconciler) observeRound(ctx context.Context, task *trainjobv1
 		}
 		r.updateStartingStep(task, pods, now)
 		if stepFailed := r.detectStartupFailure(task, pods, now); stepFailed != "" {
-			return r.finishRound(ctx, task, round, now, stepFailed, false)
+			return r.finishRound(ctx, task, round, now, stepFailed, "")
 		}
 		// A short round can start and finish between two polls, so the phase is
 		// still Starting when the TrainJob turns terminal. Without this the
 		// status would requeue forever and never reach Succeeded or Failed.
 		if done, reason := trainJobOutcome(tj); done {
 			r.openSegmentFromPods(task, pods, now)
-			return r.finishRound(ctx, task, round, now, reason, false)
+			return r.finishRound(ctx, task, round, now, reason, "")
 		}
 		return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
 	}
 
 	// Running: the TrainJob condition decides the round's outcome.
 	if done, reason := trainJobOutcome(tj); done {
-		return r.finishRound(ctx, task, round, now, reason, false)
+		return r.finishRound(ctx, task, round, now, reason, "")
 	}
 	if failed := r.detectWorkerFailure(ctx, task, pods, now); failed != "" {
-		return r.finishRound(ctx, task, round, now, failed, false)
+		return r.finishRound(ctx, task, round, now, failed, "")
 	}
 
 	r.accrueMetering(task, now)
 	return ctrl.Result{RequeueAfter: runningRequeue}, nil
 }
 
+// errStatusConflict reports that a round outcome could not be persisted because
+// the TrainTask changed under us. Nothing was deleted or announced; the next
+// reconcile observes the round again and settles it.
+var errStatusConflict = errors.New("round outcome status update conflicted")
+
 // finishRound closes the segment, meters it and decides restart vs terminal.
+// For a failed round it persists the outcome before the round's objects are
+// deleted and before any event is emitted, so a lost status write cannot leave
+// the platform-side state ahead of the recorded state. preemptNote, when set, is
+// emitted as a Preempted event after the outcome is persisted.
 func (r *TrainTaskReconciler) finishRound(ctx context.Context, task *trainjobv1alpha1.TrainTask,
-	round render.Round, now time.Time, reason string, _ bool) (ctrl.Result, error) {
+	round render.Round, now time.Time, reason string, preemptNote string) (ctrl.Result, error) {
 
 	r.closeSegment(task, now, reason)
 	metrics.RoundTerminationsTotal.WithLabelValues(reason).Inc()
@@ -474,11 +489,6 @@ func (r *TrainTaskReconciler) finishRound(ctx context.Context, task *trainjobv1a
 		return r.maybeCleanupTTL(ctx, task, now), nil
 	}
 
-	// A round that failed is replaced by the next one, so drop it before the
-	// gang re-queues: leaving it would keep its pods and their GPU/NIC
-	// requests counted against the next round's admission.
-	r.deleteRound(ctx, task, round)
-
 	// Classify: preemption spends the operator-side budget, everything else the
 	// user-facing restart budget.
 	if reason == trainjobv1alpha1.ReasonPreempted {
@@ -487,44 +497,68 @@ func (r *TrainTaskReconciler) finishRound(ctx context.Context, task *trainjobv1a
 		task.Status.RestartCount++
 	}
 	task.Status.Message = fmt.Sprintf("恢复中：第 %d 轮结束（%s）", round.Round, reason)
-	r.event(task, corev1.EventTypeWarning, "RoundFailed", fmt.Sprintf("round %d ended: %s", round.Round, reason))
 
 	maxRestarts := task.Spec.EffectiveMaxRestarts()
 	maxPreemptions := task.Spec.EffectiveMaxPreemptions()
 	task.Status.MaxRestarts = maxRestarts
 	task.Status.MaxPreemptions = maxPreemptions
 
-	if task.Status.PreemptionCount > maxPreemptions {
-		return r.terminal(task, now, trainjobv1alpha1.PhaseInterrupted,
-			trainjobv1alpha1.ReasonPreemptionsExhausted, "已中断：抢占重排次数已达上限")
-	}
-	if task.Status.RestartCount > maxRestarts {
-		return r.terminal(task, now, trainjobv1alpha1.PhaseFailed,
-			trainjobv1alpha1.ReasonRestartsExhausted, "失败：自动重启次数已达上限")
+	var terminalReason string
+	res := ctrl.Result{}
+	switch {
+	case task.Status.PreemptionCount > maxPreemptions:
+		terminalReason = trainjobv1alpha1.ReasonPreemptionsExhausted
+		r.terminal(task, now, trainjobv1alpha1.PhaseInterrupted, terminalReason, "已中断：抢占重排次数已达上限")
+	case task.Status.RestartCount > maxRestarts:
+		terminalReason = trainjobv1alpha1.ReasonRestartsExhausted
+		r.terminal(task, now, trainjobv1alpha1.PhaseFailed, terminalReason, "失败：自动重启次数已达上限")
+	default:
+		// Back off a little so a crash loop cannot spin the API server.
+		backoff := time.Duration(min(10*int(task.Status.RestartCount)+5, 60)) * time.Second
+		task.Status.Phase = trainjobv1alpha1.PhaseRecovering
+		task.Status.Reason = reason
+		task.Status.Round = round.Round + 1
+		task.Status.QueuedSince = nil
+		task.Status.NextRoundAfter = timePtr(now.Add(backoff))
+		task.Status.StartingStep = ""
+		task.Status.StartingSince = nil
+		res = ctrl.Result{RequeueAfter: backoff}
 	}
 
-	// Back off a little so a crash loop cannot spin the API server.
-	backoff := time.Duration(min(10*int(task.Status.RestartCount)+5, 60)) * time.Second
-	task.Status.Phase = trainjobv1alpha1.PhaseRecovering
-	task.Status.Reason = reason
-	task.Status.Round = round.Round + 1
-	task.Status.QueuedSince = nil
-	task.Status.NextRoundAfter = timePtr(now.Add(backoff))
-	task.Status.StartingStep = ""
-	task.Status.StartingSince = nil
-	return ctrl.Result{RequeueAfter: backoff}, nil
+	// The round is removed below. Record that first: if this write is lost, the
+	// next reconcile must not read the still-present round as platform-removed.
+	task.Status.StartedRound = 0
+	if err := r.Status().Update(ctx, task); err != nil {
+		if apierrors.IsConflict(err) {
+			return ctrl.Result{}, errStatusConflict
+		}
+		return ctrl.Result{}, err
+	}
+
+	// A round that failed is replaced by the next one, so drop it before the
+	// gang re-queues: leaving it would keep its pods and their GPU/NIC
+	// requests counted against the next round's admission.
+	r.deleteRound(ctx, task, round)
+	if preemptNote != "" {
+		r.event(task, corev1.EventTypeWarning, "Preempted", preemptNote)
+	}
+	r.event(task, corev1.EventTypeWarning, "RoundFailed", fmt.Sprintf("round %d ended: %s", round.Round, reason))
+	if terminalReason != "" {
+		r.event(task, corev1.EventTypeWarning, terminalReason, task.Status.Message)
+	}
+	return res, nil
 }
 
+// terminal moves the task to a final phase. The caller emits the event once the
+// outcome is persisted.
 func (r *TrainTaskReconciler) terminal(task *trainjobv1alpha1.TrainTask,
-	now time.Time, phase trainjobv1alpha1.TrainTaskPhase, reason, message string) (ctrl.Result, error) {
+	now time.Time, phase trainjobv1alpha1.TrainTaskPhase, reason, message string) {
 	task.Status.Phase = phase
 	task.Status.Reason = reason
 	task.Status.Message = message
 	task.Status.CompletionTime = timePtr(now)
 	task.Status.NextRoundAfter = nil
 	metrics.TaskTerminalTotal.WithLabelValues(string(phase), reason).Inc()
-	r.event(task, corev1.EventTypeWarning, reason, message)
-	return ctrl.Result{}, nil
 }
 
 // endRun closes an open segment and terminates the run.
