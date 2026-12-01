@@ -26,6 +26,7 @@ import (
 	"strings"
 	"time"
 
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -285,16 +286,100 @@ func (r *TrainTaskReconciler) reconcile(ctx context.Context, task *trainjobv1alp
 		// A round we started whose TrainJob vanished was removed by the platform
 		// (preemption / eviction), not by us: charge the preemption budget.
 		if task.Status.StartedRound == round.Round && round.Round > 0 {
+			log.FromContext(ctx).V(1).Info("Round TrainJob vanished",
+				"trainTask", task.Name, "round", round.Round, "phase", task.Status.Phase)
 			// finishRound charges the preemption budget for ReasonPreempted.
 			return r.finishRound(ctx, task, round, now, trainjobv1alpha1.ReasonPreempted,
 				fmt.Sprintf("round %d was removed by the platform", round.Round), delta)
+		}
+		// Leftovers from a deleted predecessor keep the round's name after their
+		// TrainJob is gone: Trainer cannot create its JobSet, and the TrainingRuntime
+		// would be rejected as foreign. Wait until the name is free.
+		if free, err := r.roundNameAvailable(ctx, task, round); err != nil {
+			return ctrl.Result{}, err
+		} else if !free {
+			log.FromContext(ctx).V(1).Info("Waiting for leftover round objects to go",
+				"trainTask", task.Name, "round", round.Round)
+			r.event(task, corev1.EventTypeNormal, "RoundNameBusy",
+				fmt.Sprintf("round %d name still held by leftover objects", round.Round))
+			return ctrl.Result{RequeueAfter: time.Second}, nil
 		}
 		return r.startOrQueue(ctx, task, round, now, delta)
 	case err != nil:
 		return ctrl.Result{}, err
 	}
 
+	// A same-named TrainJob controlled by another TrainTask is left over from a
+	// deleted predecessor. It is not this round's object: observing it would let
+	// its later garbage collection look like a platform removal and charge a
+	// preemption. Drop the status claim and either wait for it to finish
+	// terminating or delete the orphan.
+	if !metav1.IsControlledBy(&tj, task) {
+		task.Status.StartedRound = 0
+		if !tj.DeletionTimestamp.IsZero() {
+			log.FromContext(ctx).V(1).Info("Waiting for foreign TrainJob to terminate",
+				"trainTask", task.Name, "trainJob", tj.Name)
+			r.event(task, corev1.EventTypeNormal, "ForeignTrainJobTerminating",
+				fmt.Sprintf("waiting for leftover TrainJob %s to go", tj.Name))
+			return ctrl.Result{RequeueAfter: time.Second}, nil
+		}
+		if err := r.Delete(ctx, &tj); err != nil && !apierrors.IsNotFound(err) {
+			return ctrl.Result{}, fmt.Errorf("delete foreign train job: %w", err)
+		}
+		r.event(task, corev1.EventTypeNormal, "ForeignTrainJobDeleted",
+			fmt.Sprintf("deleted leftover TrainJob %s owned by another TrainTask", tj.Name))
+		return ctrl.Result{RequeueAfter: time.Second}, nil
+	}
+
 	return r.observeRound(ctx, task, &tj, round, now, delta)
+}
+
+// roundNameAvailable reports whether the round's name is free to start: no
+// foreign TrainingRuntime and no JobSet left over from another TrainTask. A
+// JobSet counts as ours only when its controller TrainJob exists and is
+// controlled by this task.
+func (r *TrainTaskReconciler) roundNameAvailable(ctx context.Context,
+	task *trainjobv1alpha1.TrainTask, round render.Round) (bool, error) {
+	name := render.Names(task.Name, round)
+	key := types.NamespacedName{Namespace: task.Namespace, Name: name}
+
+	var rt trainerv1alpha1.TrainingRuntime
+	switch err := r.Get(ctx, key, &rt); {
+	case err == nil:
+		if !metav1.IsControlledBy(&rt, task) {
+			return false, nil
+		}
+	case !apierrors.IsNotFound(err):
+		return false, err
+	}
+
+	var js jobsetv1alpha2.JobSet
+	switch err := r.Get(ctx, key, &js); {
+	case err == nil:
+		owner := metav1.GetControllerOf(&js)
+		if owner == nil || owner.Kind != "TrainJob" {
+			return false, nil
+		}
+		var tj trainerv1alpha1.TrainJob
+		if err := r.Get(ctx, types.NamespacedName{Namespace: task.Namespace, Name: owner.Name}, &tj); err != nil {
+			return false, nil
+		}
+		if tj.UID != owner.UID || !metav1.IsControlledBy(&tj, task) {
+			return false, nil
+		}
+		return true, nil
+	case !apierrors.IsNotFound(err):
+		return false, err
+	}
+
+	// A Job of the round whose JobSet is gone is a leftover too: Job names are
+	// fixed ("<round>-node-0", ...), so a new round would collide with them.
+	var jobs batchv1.JobList
+	if err := r.List(ctx, &jobs, client.InNamespace(task.Namespace),
+		client.MatchingLabels{"jobset.sigs.k8s.io/jobset-name": name}); err != nil {
+		return false, err
+	}
+	return len(jobs.Items) == 0, nil
 }
 
 // startOrQueue creates the round's TrainJob and leaves the task Queued until
@@ -416,7 +501,7 @@ func (r *TrainTaskReconciler) startRound(ctx context.Context, task *trainjobv1al
 func (r *TrainTaskReconciler) observeRound(ctx context.Context, task *trainjobv1alpha1.TrainTask,
 	tj *trainerv1alpha1.TrainJob, round render.Round, now time.Time, delta *roundMetricDelta) (ctrl.Result, error) {
 
-	pods, err := r.roundPods(ctx, task, round)
+	pods, err := r.roundPods(ctx, task, tj, round)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -776,7 +861,24 @@ func (r *TrainTaskReconciler) deleteRound(ctx context.Context, task *trainjobv1a
 }
 
 // roundPods lists the worker pods of one round.
-func (r *TrainTaskReconciler) roundPods(ctx context.Context, task *trainjobv1alpha1.TrainTask, round render.Round) ([]corev1.Pod, error) {
+func (r *TrainTaskReconciler) roundPods(ctx context.Context, task *trainjobv1alpha1.TrainTask,
+	tj *trainerv1alpha1.TrainJob, round render.Round) ([]corev1.Pod, error) {
+	// Pods carry the task/round labels too, so a predecessor's pods still
+	// terminating under the same name would be read as this round's workers.
+	// The JobSet UID tells them apart; it is only known once our JobSet exists.
+	var currentJobSet types.UID
+	var js jobsetv1alpha2.JobSet
+	switch err := r.Get(ctx, types.NamespacedName{
+		Namespace: task.Namespace, Name: render.Names(task.Name, round),
+	}, &js); {
+	case err == nil:
+		if owner := metav1.GetControllerOf(&js); owner != nil && owner.UID == tj.UID {
+			currentJobSet = js.UID
+		}
+	case !apierrors.IsNotFound(err):
+		return nil, err
+	}
+
 	var pods corev1.PodList
 	if err := r.List(ctx, &pods, client.InNamespace(task.Namespace), client.MatchingLabels{
 		taskLabel:  task.Name,
@@ -790,6 +892,11 @@ func (r *TrainTaskReconciler) roundPods(ctx context.Context, task *trainjobv1alp
 		p := &pods.Items[i]
 		if v, ok := p.Labels[render.RunIDLabel]; ok && v != wantRun {
 			continue
+		}
+		if currentJobSet != "" {
+			if v, ok := p.Labels[jobsetv1alpha2.JobSetUIDKey]; ok && v != string(currentJobSet) {
+				continue
+			}
 		}
 		if p.Labels[render.TrainerNodeLabel] == "trainer" {
 			out = append(out, *p)

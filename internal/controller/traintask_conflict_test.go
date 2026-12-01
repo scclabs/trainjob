@@ -78,6 +78,7 @@ func taskTerminal(phase trainjobv1alpha1.TrainTaskPhase, reason string) float64 
 // with a Conflict, as another writer bumping the resourceVersion would cause.
 func conflictClient(t *testing.T, objs ...client.Object) client.Client {
 	t.Helper()
+	ownRoundJobs(objs)
 	s := testScheme(t)
 	var conflicted bool
 	return fake.NewClientBuilder().
@@ -190,6 +191,7 @@ func TestFailedRoundStatusConflictDoesNotSettleTwice(t *testing.T) {
 	}
 
 	s := testScheme(t)
+	ownRoundJobs([]client.Object{tk, pod, tj})
 	conflicted := false
 	c := fake.NewClientBuilder().
 		WithScheme(s).

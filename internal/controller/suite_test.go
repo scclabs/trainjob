@@ -32,6 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	ctrl "sigs.k8s.io/controller-runtime/pkg/reconcile"
+	jobsetv1alpha2 "sigs.k8s.io/jobset/api/jobset/v1alpha2"
 
 	trainerv1alpha1 "github.com/kubeflow/trainer/v2/pkg/apis/trainer/v1alpha1"
 
@@ -52,6 +53,7 @@ func testScheme(t *testing.T) *runtime.Scheme {
 	s.AddKnownTypeWithName(
 		render.InstanceTypeGVK.GroupVersion().WithKind("InstanceTypeList"), &unstructured.UnstructuredList{})
 	// ModelHub caches behind spec.modelMounts are read as unstructured too.
+	utilruntime.Must(jobsetv1alpha2.AddToScheme(s))
 	s.AddKnownTypeWithName(ModelCacheGVK, &unstructured.Unstructured{})
 	s.AddKnownTypeWithName(ModelCacheGVK.GroupVersion().WithKind("ModelCacheList"), &unstructured.UnstructuredList{})
 	return s
@@ -66,8 +68,44 @@ const trainTaskResource = "traintasks"
 
 var fixedNow = time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
 
+// ownRoundJobs stamps a controller reference on every TrainJob that a test did
+// not give one, so it reads as the current task's own round object. A test that
+// wants a leftover object from another TrainTask sets OwnerReferences itself.
+func ownRoundJobs(objs []client.Object) {
+	var owner *trainjobv1alpha1.TrainTask
+	for _, o := range objs {
+		if tk, ok := o.(*trainjobv1alpha1.TrainTask); ok {
+			owner = tk
+			break
+		}
+	}
+	if owner == nil {
+		return
+	}
+	for _, o := range objs {
+		tj, ok := o.(*trainerv1alpha1.TrainJob)
+		if !ok || len(tj.OwnerReferences) > 0 {
+			continue
+		}
+		if tj.Name == "" {
+			tj.Name = render.Names(owner.Name, render.Round{RunID: owner.Status.RunID, Round: owner.Status.Round})
+		}
+		if tj.Namespace == "" {
+			tj.Namespace = owner.Namespace
+		}
+		if tj.UID == "" {
+			tj.UID = types.UID("uid-job-" + tj.Name)
+		}
+		tj.OwnerReferences = []metav1.OwnerReference{{
+			APIVersion: trainjobv1alpha1.GroupVersion.String(), Kind: testTrainTaskKind,
+			Name: owner.Name, UID: owner.UID, Controller: new(true),
+		}}
+	}
+}
+
 func newReconciler(t *testing.T, objs ...client.Object) (*TrainTaskReconciler, client.Client) {
 	t.Helper()
+	ownRoundJobs(objs)
 	s := testScheme(t)
 	c := fake.NewClientBuilder().
 		WithScheme(s).
