@@ -89,6 +89,14 @@ vet: ## Run go vet against code.
 test: manifests generate fmt vet ## Run unit tests.
 	go test ./... -coverprofile cover.out
 
+# Contract tests start a real kube-apiserver and etcd (envtest) to check the
+# shipped CRDs and the rendered Trainer objects against real schemas. They sit
+# behind the "contract" build tag so `make test` stays free of envtest binaries.
+.PHONY: test-contract
+test-contract: manifests setup-envtest ## Run envtest contract tests against a real apiserver.
+	KUBEBUILDER_ASSETS="$$("$(ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)" -p path)" \
+		go test -tags=contract ./test/contract/... -count=1 -v
+
 .PHONY: lint
 lint: golangci-lint ## Run golangci-lint linter
 	"$(GOLANGCI_LINT)" run

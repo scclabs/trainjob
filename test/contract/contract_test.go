@@ -1,0 +1,294 @@
+//go:build contract
+
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Package contract checks the contract between this operator and a real
+// kube-apiserver: the CRDs it ships accept and default what it expects, and
+// the Kubeflow Trainer objects it renders pass the real Trainer CRD schema.
+//
+// The fake client used by the unit tests does no schema validation and no
+// defaulting, so neither can regress unnoticed there. These tests start only
+// an apiserver and etcd (envtest); no controller runs, so they say nothing
+// about reconcile behaviour. Run them with `make test-contract`.
+package contract
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/envtest"
+
+	trainerv1alpha1 "github.com/kubeflow/trainer/v2/pkg/apis/trainer/v1alpha1"
+
+	trainjobv1alpha1 "github.com/scclabs/trainjob/api/v1alpha1"
+	"github.com/scclabs/trainjob/internal/render"
+)
+
+const testNamespace = "contract"
+
+var k8sClient client.Client
+
+func TestMain(m *testing.M) { os.Exit(run(m)) }
+
+func run(m *testing.M) int {
+	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
+		fmt.Fprintln(os.Stderr, "KUBEBUILDER_ASSETS is not set; run these tests through `make test-contract`")
+		return 1
+	}
+	trainerCRDs, err := trainerCRDPaths()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+
+	env := &envtest.Environment{
+		CRDDirectoryPaths:     append([]string{filepath.Join("..", "..", "config", "crd", "bases")}, trainerCRDs...),
+		ErrorIfCRDPathMissing: true,
+	}
+	cfg, err := env.Start()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "Failed to start envtest:", err)
+		return 1
+	}
+	defer func() {
+		if err := env.Stop(); err != nil {
+			fmt.Fprintln(os.Stderr, "Failed to stop envtest:", err)
+		}
+	}()
+
+	s := runtime.NewScheme()
+	utilruntime.Must(clientgoscheme.AddToScheme(s))
+	utilruntime.Must(trainjobv1alpha1.AddToScheme(s))
+	utilruntime.Must(trainerv1alpha1.AddToScheme(s))
+	k8sClient, err = client.New(cfg, client.Options{Scheme: s})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "Failed to build client:", err)
+		return 1
+	}
+	ns := &corev1.Namespace{Name: testNamespace}
+	if err := k8sClient.Create(context.Background(), ns); err != nil {
+		fmt.Fprintln(os.Stderr, "Failed to create namespace:", err)
+		return 1
+	}
+	return m.Run()
+}
+
+// trainerCRDPaths locates the TrainJob and TrainingRuntime CRDs inside the
+// Kubeflow Trainer module pinned by go.mod, so the schema under test always
+// matches the Go types the operator compiles against.
+func trainerCRDPaths() ([]string, error) {
+	out, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "github.com/kubeflow/trainer/v2").Output()
+	if err != nil {
+		return nil, fmt.Errorf("locating the Trainer module: %w", err)
+	}
+	dir := filepath.Join(strings.TrimSpace(string(out)), "manifests", "base", "crds")
+	return []string{
+		filepath.Join(dir, "trainer.kubeflow.org_trainjobs.yaml"),
+		filepath.Join(dir, "trainer.kubeflow.org_trainingruntimes.yaml"),
+	}, nil
+}
+
+func ctx(t *testing.T) context.Context {
+	t.Helper()
+	c, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	t.Cleanup(cancel)
+	return c
+}
+
+// renderedTask returns a TrainTask as the unit tests build them, with the
+// options a given case wants.
+func renderedTask(
+	name string, workers, gpus int32, mutate func(*trainjobv1alpha1.TrainTask),
+) *trainjobv1alpha1.TrainTask {
+	tk := &trainjobv1alpha1.TrainTask{
+		Name: name, Namespace: testNamespace,
+		Spec: trainjobv1alpha1.TrainTaskSpec{
+			Image:   "example/nccl:latest",
+			Command: []string{"echo hello"},
+			Workers: workers,
+			Resources: trainjobv1alpha1.WorkerResources{
+				GPUsPerWorker: gpus,
+				CPU:           "16",
+				Memory:        "64Gi",
+			},
+			GPUType: "NVIDIA-A100-SXM4-80GB",
+		},
+	}
+	if mutate != nil {
+		mutate(tk)
+	}
+	return tk
+}
+
+// TestRenderedObjectsPassTrainerSchema creates what the controller renders for
+// a range of task shapes against the real Trainer CRDs. The fake client would
+// accept any structure here.
+func TestRenderedObjectsPassTrainerSchema(t *testing.T) {
+	opts := render.Options{
+		GPULabel:          "nvidia.com/gpu.product",
+		GPUTolerationKeys: []string{"nvidia.com/gpu"},
+		SharedMemoryRatio: 0.5,
+		DefaultQueueName:  "default-queue",
+	}
+	cases := []struct {
+		name  string
+		task  *trainjobv1alpha1.TrainTask
+		round render.Round
+	}{
+		{"single-node", renderedTask("single", 1, 1, nil), render.Round{RunID: 1, Round: 1}},
+		{"multi-node-rdma", renderedTask("rdma", 2, 8, nil), render.Round{RunID: 1, Round: 1}},
+		{"rdma-disabled", renderedTask("nordma", 2, 8, func(tk *trainjobv1alpha1.TrainTask) {
+			tk.Spec.RDMA = new(false)
+		}), render.Round{RunID: 2, Round: 1}},
+		{"restart-with-excluded-nodes", renderedTask("restart", 2, 8, nil),
+			render.Round{RunID: 1, Round: 3, RestartCount: 2, ExcludedNodes: []string{"gn-a", "gn-b"}}},
+		{"storage-env-selectors", renderedTask("storage", 1, 1, func(tk *trainjobv1alpha1.TrainTask) {
+			tk.Spec.SharedStorage = []trainjobv1alpha1.StorageMount{{ClaimName: "data", MountPath: "/data"}}
+			tk.Spec.Env = []corev1.EnvVar{{Name: "FOO", Value: "bar"}}
+			tk.Spec.NodeSelector = map[string]string{"pool": "gpu"}
+			tk.Spec.Tolerations = []corev1.Toleration{{Key: "dedicated", Operator: corev1.TolerationOpExists}}
+			tk.Spec.ImagePullSecrets = []corev1.LocalObjectReference{{Name: "regcred"}}
+			tk.Spec.WorkingDir = "/workspace"
+		}), render.Round{RunID: 1, Round: 1}},
+		{"queue-override", renderedTask("queued", 2, 4, func(tk *trainjobv1alpha1.TrainTask) {
+			tk.Spec.QueueName = "gpu-small"
+		}), render.Round{RunID: 1, Round: 1}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rt := render.TrainingRuntime(tc.task, tc.round, opts)
+			if err := k8sClient.Create(ctx(t), rt); err != nil {
+				t.Fatalf("TrainingRuntime rejected by the Trainer CRD: %v", err)
+			}
+			tj := render.TrainJob(tc.task, tc.round, opts)
+			if err := k8sClient.Create(ctx(t), tj); err != nil {
+				t.Fatalf("TrainJob rejected by the Trainer CRD: %v", err)
+			}
+		})
+	}
+}
+
+// newTrainTask builds an unstructured TrainTask so a test controls exactly
+// which fields are sent; typed structs would drop zero values via omitempty
+// and hide both defaulting and rejection of explicit values.
+func newTrainTask(name string, spec map[string]any) *unstructured.Unstructured {
+	u := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": trainjobv1alpha1.GroupVersion.String(),
+		"kind":       "TrainTask",
+		"metadata":   map[string]any{"name": name, "namespace": testNamespace},
+		"spec":       spec,
+	}}
+	return u
+}
+
+func minimalSpec() map[string]any {
+	return map[string]any{
+		"image":   "example/train:latest",
+		"command": []any{"echo hello"},
+	}
+}
+
+// TestTrainTaskDefaults pins the defaults the controller relies on: a minimal
+// spec must come back from a real apiserver with every defaulted field filled.
+func TestTrainTaskDefaults(t *testing.T) {
+	obj := newTrainTask("defaults", minimalSpec())
+	if err := k8sClient.Create(ctx(t), obj); err != nil {
+		t.Fatalf("creating a minimal TrainTask: %v", err)
+	}
+	var got trainjobv1alpha1.TrainTask
+	if err := k8sClient.Get(ctx(t), client.ObjectKeyFromObject(obj), &got); err != nil {
+		t.Fatalf("reading the TrainTask back: %v", err)
+	}
+
+	s := got.Spec
+	checks := []struct {
+		field     string
+		got, want any
+	}{
+		{"workers", s.Workers, int32(1)},
+		{"runID", s.RunID, int32(1)},
+		{"desiredState", s.DesiredState, trainjobv1alpha1.DesiredState("Running")},
+		{"resources.gpusPerWorker", s.Resources.GPUsPerWorker, int32(1)},
+		{"resources.cpu", s.Resources.CPU, "8"},
+		{"resources.memory", s.Resources.Memory, "32Gi"},
+	}
+	for _, c := range checks {
+		if c.got != c.want {
+			t.Errorf("spec.%s defaulted to %v, want %v", c.field, c.got, c.want)
+		}
+	}
+}
+
+// TestTrainTaskSchemaRejects checks that the validation markers are enforced
+// by the apiserver and not only documented in the Go types.
+func TestTrainTaskSchemaRejects(t *testing.T) {
+	cases := []struct {
+		name   string
+		mutate func(spec map[string]any)
+	}{
+		{"missing image", func(s map[string]any) { delete(s, "image") }},
+		{"empty image", func(s map[string]any) { s["image"] = "" }},
+		{"missing command", func(s map[string]any) { delete(s, "command") }},
+		{"empty command", func(s map[string]any) { s["command"] = []any{} }},
+		{"zero workers", func(s map[string]any) { s["workers"] = int64(0) }},
+		{"too many workers", func(s map[string]any) { s["workers"] = int64(257) }},
+		{"zero runID", func(s map[string]any) { s["runID"] = int64(0) }},
+		{"unknown desiredState", func(s map[string]any) { s["desiredState"] = "Paused" }},
+		{"masterPort below range", func(s map[string]any) { s["masterPort"] = int64(80) }},
+		{"masterPort above range", func(s map[string]any) { s["masterPort"] = int64(70000) }},
+		{"negative grace period", func(s map[string]any) { s["terminationGracePeriodSeconds"] = int64(-1) }},
+		{"grace period too long", func(s map[string]any) { s["terminationGracePeriodSeconds"] = int64(3601) }},
+		{"negative ttl", func(s map[string]any) { s["ttlSecondsAfterFinished"] = int64(-1) }},
+		{"description too long", func(s map[string]any) { s["description"] = strings.Repeat("a", 201) }},
+		{"instanceType too long", func(s map[string]any) { s["instanceType"] = strings.Repeat("a", 64) }},
+		{"instanceTypeRef too long", func(s map[string]any) { s["instanceTypeRef"] = strings.Repeat("a", 64) }},
+		{"modelMount without cache", func(s map[string]any) {
+			s["modelMounts"] = []any{map[string]any{"modelCache": ""}}
+		}},
+		{"modelMount relative path", func(s map[string]any) {
+			s["modelMounts"] = []any{map[string]any{"modelCache": "m", "mountPath": "models/m"}}
+		}},
+	}
+
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := minimalSpec()
+			tc.mutate(spec)
+			err := k8sClient.Create(ctx(t), newTrainTask(fmt.Sprintf("reject-%d", i), spec))
+			if err == nil {
+				t.Fatal("the apiserver accepted an invalid TrainTask")
+			}
+			if !apierrors.IsInvalid(err) {
+				t.Fatalf("want an Invalid error, got: %v", err)
+			}
+		})
+	}
+}
