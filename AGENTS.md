@@ -31,7 +31,10 @@ make manifests generate fmt vet  # 重新生成 CRD/RBAC 与 DeepCopy 并检查�
 make lint                        # 运行 golangci-lint
 make test                        # 基于 fake client 运行单元测试（无需 envtest 二进制）
 make helm-lint                   # 校验并渲染 charts/trainjob
+make test-contract               # envtest 契约测试（真实 apiserver，首次会下载 envtest 二进制）
 ```
+
+`make test-contract` 仅校验「CRD schema/默认值」与「渲染出的 Trainer `TrainingRuntime`/`TrainJob` 能通过真实 Trainer CRD」这两类 fake client 覆盖不到的契约；不启动控制器，因此不验证调谐行为，也不含 Kueue。测试位于 `test/contract`，用 `contract` 构建标签隔离，不影响 `make test`。
 
 本机 Go 版本高于 `go.mod` 声明的版本（1.27.0）时，`make lint` 可能因 export data 版本不匹配而报 typecheck 错误（`export data version N is greater than maximum supported version M`），这不是代码问题。此时用 `go.mod` 声明的工具链运行即可（`bin/golangci-lint` 由 `make lint` 或 `make golangci-lint` 首次执行时构建）：
 
