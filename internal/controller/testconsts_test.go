@@ -18,6 +18,7 @@ package controller
 
 // Fixture literals shared by the TrainTaskGroup and BenchmarkSuite unit tests.
 const (
+	testTrainTaskKind  = "TrainTask"
 	testWorkspaceLabel = "workspace.scclabs.dev/name"
 	testQueueName      = "gpu-q"
 	testPriorityHigh   = "high"
