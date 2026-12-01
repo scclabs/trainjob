@@ -97,6 +97,12 @@ test-contract: manifests setup-envtest ## Run envtest contract tests against a r
 	KUBEBUILDER_ASSETS="$$("$(ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)" -p path)" \
 		go test -tags=contract ./test/contract/... -count=1 -v
 
+# Acceptance scenarios from examples/verification against the cluster in KUBECONFIG.
+# Needs a live cluster with the operator installed, so it is not part of CI.
+.PHONY: test-e2e
+test-e2e: ## Run the verification scenarios against the cluster in $$KUBECONFIG.
+	bash test/e2e/verify.sh
+
 .PHONY: lint
 lint: golangci-lint ## Run golangci-lint linter
 	"$(GOLANGCI_LINT)" run
