@@ -133,3 +133,31 @@ func TestBenchmarkSuiteLadderAndScalingEfficiency(t *testing.T) {
 		t.Fatalf("bestMetric = %+v, want 360", finalSuite.Status.BestMetric)
 	}
 }
+
+func TestBenchmarkSuiteChildTasksCarryInstanceTypeRef(t *testing.T) {
+	const (
+		suiteName    = "nccl-ref"
+		instanceType = "gpu.h100.8x"
+	)
+	suite := &trainjobv1alpha1.BenchmarkSuite{
+		Name:      suiteName,
+		Namespace: testNamespace,
+		Spec: trainjobv1alpha1.BenchmarkSuiteSpec{
+			Image:           suiteImage,
+			WorkerCounts:    []int32{1},
+			InstanceTypeRef: instanceType,
+		},
+	}
+
+	r, c := newSuiteReconciler(t, nil, suite)
+	ctx := context.Background()
+	req := ctrl.Request{Namespace: testNamespace, Name: suiteName}
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatalf("reconcile create: %v", err)
+	}
+
+	task := getTask(t, c, benchmark.StepTaskName(suiteName, 1))
+	if task.Spec.InstanceTypeRef != instanceType {
+		t.Fatalf("child instanceTypeRef = %q, want %q", task.Spec.InstanceTypeRef, instanceType)
+	}
+}

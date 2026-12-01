@@ -2422,6 +2422,14 @@ spec:
                   on child TrainTasks.
                 maxLength: 63
                 type: string
+              instanceTypeRef:
+                description: |-
+                  InstanceTypeRef names a cluster-scoped workspace.scclabs.dev/v1alpha1
+                  InstanceType flavor for every benchmark worker. Child TrainTasks resolve
+                  it natively (the flavor wins for resources and gpuType), so Resources and
+                  GPUType may stay empty. InstanceType remains the label-only hint.
+                maxLength: 63
+                type: string
               queueName:
                 description: QueueName specifies the Kueue LocalQueue admitting each
                   ladder step.
