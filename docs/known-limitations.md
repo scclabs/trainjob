@@ -8,15 +8,7 @@
 
 ## 1. 文档与代码不一致
 
-### 1.1 `DeadlineExceeded` 计入重启预算，而不是直接终止
-
-- **现象**：文档容易让人以为，最长运行时长到达时任务会直接进入 `Failed/MaxRuntimeExceeded`。
-- **代码行为**：有两条路径。
-  - 计量时长达到 `maxRuntimeSeconds`：由 `endRun` 直接终止，进入 `Failed/MaxRuntimeExceeded`，不经过重启预算。
-  - TrainJob 的 `Failed` 条件原因为 `DeadlineExceeded`：`trainJobOutcome` 返回 `MaxRuntimeExceeded`，随后走 `finishRound`，按**重启预算**计数并进入 `Recovering`，直到预算耗尽才 `Failed/RestartsExhausted`。
-- **依据**：`internal/controller/traintask_controller.go` 中 `DeadlineExceeded` 的判定（约第 1256 行）与 `finishRound`。
-- **影响**：如果外部为 TrainJob 设置了 `activeDeadlineSeconds`，超时会反复重试直到耗尽重启预算，而不是立即终止。本仓库渲染的 TrainJob 不设置该字段，因此这条路径只在外部设置时出现。
-- **状态**：`待决定`。是把它改为直接终止，还是接受现状并更新文档。
+当前没有未修复的条目。此前记录的两项（`modelMounts` 路径只比较完全相等、TrainJob 的 `DeadlineExceeded` 计入重启预算）已在代码中修正，现行行为见 [CRD 参考](crd-reference.md) 与 [Reason 与状态参考](reasons.md)。
 
 ## 2. 当前行为的注意事项
 

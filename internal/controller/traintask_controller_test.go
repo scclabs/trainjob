@@ -844,3 +844,76 @@ func TestStartOrQueueRespectsWebhookInjectedSuspend(t *testing.T) {
 		t.Fatalf("after Kueue admission: phase=%q, want Starting", got.Status.Phase)
 	}
 }
+
+// A TrainJob that hits its own activeDeadlineSeconds ends the run the same way
+// the operator's maxRuntimeSeconds does: no retry, no restart budget spent. The
+// next round would be rendered without the deadline, so retrying would
+// silently drop the user's limit.
+func TestTrainJobDeadlineExceededEndsRun(t *testing.T) {
+	tk := task("deadline", 1, 0)
+	tk.Status.StartedRound = 2
+	tk.Status.Round = 2
+	tj := &trainerv1alpha1.TrainJob{
+		Name: render.Names(tk.Name, render.Round{RunID: 1, Round: 2}), Namespace: tk.Namespace,
+		Status: trainerv1alpha1.TrainJobStatus{
+			Conditions: []metav1.Condition{{
+				Type:   trainerv1alpha1.TrainJobFailed,
+				Status: metav1.ConditionTrue,
+				Reason: trainerv1alpha1.TrainJobDeadlineExceededReason,
+			}},
+		},
+	}
+	r, c := newReconciler(t, tk, tj)
+
+	reconcileOnce(t, r, tk.Name)
+
+	got := getTask(t, c, tk.Name)
+	if got.Status.Phase != trainjobv1alpha1.PhaseFailed {
+		t.Fatalf("phase = %q, want Failed", got.Status.Phase)
+	}
+	if got.Status.Reason != trainjobv1alpha1.ReasonMaxRuntimeExceeded {
+		t.Fatalf("reason = %q, want MaxRuntimeExceeded", got.Status.Reason)
+	}
+	if got.Status.RestartCount != 0 {
+		t.Fatalf("restartCount = %d, want 0: the deadline must not be retried", got.Status.RestartCount)
+	}
+	if got.Status.Round != 2 {
+		t.Fatalf("round = %d, want 2: no next round may start", got.Status.Round)
+	}
+}
+
+// The same deadline ends the run when the TrainJob turns terminal before the
+// task ever reached Running.
+func TestTrainJobDeadlineExceededEndsRunFromStarting(t *testing.T) {
+	tk := task("deadline-fast", 2, 0)
+	tk.Status.StartedRound = 2
+	tk.Status.Round = 2
+	tk.Status.Phase = trainjobv1alpha1.PhaseStarting
+	tk.Status.Workers = nil
+	started := metav1.NewTime(fixedNow.Add(-90 * time.Second))
+	tk.Status.StartingSince = &started
+	tj := &trainerv1alpha1.TrainJob{
+		Name: render.Names(tk.Name, render.Round{RunID: 1, Round: 2}), Namespace: tk.Namespace,
+		Status: trainerv1alpha1.TrainJobStatus{
+			Conditions: []metav1.Condition{{
+				Type:   trainerv1alpha1.TrainJobFailed,
+				Status: metav1.ConditionTrue,
+				Reason: trainerv1alpha1.TrainJobDeadlineExceededReason,
+			}},
+		},
+	}
+	pod := workerPod(tk.Name, 2, "gn-a")
+	pod.Status.Phase = corev1.PodFailed
+	pod.Status.StartTime = &started
+	r, c := newReconciler(t, tk, tj, pod)
+
+	reconcileOnce(t, r, tk.Name)
+
+	got := getTask(t, c, tk.Name)
+	if got.Status.Phase != trainjobv1alpha1.PhaseFailed || got.Status.Reason != trainjobv1alpha1.ReasonMaxRuntimeExceeded {
+		t.Fatalf("phase/reason = %q/%q, want Failed/MaxRuntimeExceeded", got.Status.Phase, got.Status.Reason)
+	}
+	if got.Status.RestartCount != 0 || got.Status.Round != 2 {
+		t.Fatalf("restartCount/round = %d/%d, want 0/2", got.Status.RestartCount, got.Status.Round)
+	}
+}
