@@ -56,12 +56,15 @@ func (r *TrainTaskReconciler) resolveModelMounts(ctx context.Context, task *trai
 		meta.RemoveStatusCondition(&task.Status.Conditions, ConditionModelMountsReady)
 		return true
 	}
-	taken := map[string]string{}
+	// taken holds every cleaned path already mounted into the worker. Paths
+	// overlap when equal or nested, as the webhook checks for sharedStorage and
+	// publicData; the claim does not matter.
+	var taken []string
 	for _, mount := range task.Spec.SharedStorage {
-		taken[path.Clean(mount.MountPath)] = mount.ClaimName
+		taken = append(taken, path.Clean(mount.MountPath))
 	}
 	if task.Spec.PublicData != nil {
-		taken[path.Clean(task.Spec.PublicData.MountPath)] = task.Spec.PublicData.ClaimName
+		taken = append(taken, path.Clean(task.Spec.PublicData.MountPath))
 	}
 
 	resolved := make([]trainjobv1alpha1.ResolvedModelMount, 0, len(task.Spec.ModelMounts))
@@ -104,11 +107,15 @@ func (r *TrainTaskReconciler) resolveModelMounts(ctx context.Context, task *trai
 			return r.markModelMountsPending(task, "InvalidMountPath",
 				fmt.Sprintf("mountPath %q of ModelCache %s must be an absolute non-root path", mountPath, mount.ModelCache))
 		}
-		if owner, clash := taken[cleaned]; clash && owner != claim {
-			return r.markModelMountsPending(task, "MountPathConflict",
-				fmt.Sprintf("mountPath %s of ModelCache %s conflicts with claim %s", cleaned, mount.ModelCache, owner))
+		if overlapsPlatformMount(cleaned) {
+			return r.markModelMountsPending(task, "InvalidMountPath",
+				fmt.Sprintf("mountPath %s of ModelCache %s overlaps the platform mount %s", cleaned, mount.ModelCache, platformShmPath))
 		}
-		taken[cleaned] = claim
+		if other, clash := firstOverlap(cleaned, taken); clash {
+			return r.markModelMountsPending(task, "MountPathConflict",
+				fmt.Sprintf("mountPath %s of ModelCache %s overlaps %s", cleaned, mount.ModelCache, other))
+		}
+		taken = append(taken, cleaned)
 
 		resolved = append(resolved, trainjobv1alpha1.ResolvedModelMount{
 			ModelCache: mount.ModelCache, ClaimName: claim, MountPath: cleaned, SubPath: subPath,
@@ -131,6 +138,30 @@ func (r *TrainTaskReconciler) markModelMountsPending(task *trainjobv1alpha1.Trai
 	task.Status.Message = "模型缓存不可用：" + message
 	r.setCondition(task, ConditionModelMountsReady, metav1.ConditionFalse, reason, message)
 	return false
+}
+
+// platformShmPath is the /dev/shm volume the renderer mounts into every worker.
+const platformShmPath = "/dev/shm"
+
+// overlapsPlatformMount reports whether p equals or nests under /dev/shm.
+func overlapsPlatformMount(p string) bool {
+	return pathOverlaps(p, platformShmPath)
+}
+
+// firstOverlap returns the first taken path that overlaps p.
+func firstOverlap(p string, taken []string) (string, bool) {
+	for _, t := range taken {
+		if pathOverlaps(p, t) {
+			return t, true
+		}
+	}
+	return "", false
+}
+
+// pathOverlaps reports whether two cleaned absolute paths are equal or one
+// nests under the other.
+func pathOverlaps(a, b string) bool {
+	return a == b || strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/")
 }
 
 // tasksForModelCache maps a cache change to the TrainTasks mounting it.

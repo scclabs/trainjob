@@ -23,6 +23,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 
@@ -35,6 +36,11 @@ import (
 const (
 	testCacheName = "qwen2-cache"
 	testCachePath = "/models/qwen2-cache"
+
+	testClaimName     = "mcache-qwen2-rwx"
+	testDatasetsClaim = "datasets"
+
+	reasonMountPathConflict = "MountPathConflict"
 )
 
 // modelCache builds a ModelCache with the given phase and mountSpec.
@@ -61,7 +67,7 @@ func modelCache(name string, phase, claimName, subPath string) *unstructured.Uns
 func TestModelMountsBindReadyCache(t *testing.T) {
 	tk := freshTask("mounted", 2, 8)
 	tk.Spec.ModelMounts = []trainjobv1alpha1.ModelMountSpec{{ModelCache: testCacheName}}
-	r, c := newReconciler(t, tk, modelCache(testCacheName, "Ready", "mcache-qwen2-rwx", "sha256/abc"))
+	r, c := newReconciler(t, tk, modelCache(testCacheName, "Ready", testClaimName, "sha256/abc"))
 
 	reconcileOnce(t, r, tk.Name)
 
@@ -89,7 +95,7 @@ func TestModelMountsBindReadyCache(t *testing.T) {
 	if len(got.Status.ModelMounts) != 1 {
 		t.Fatalf("status.modelMounts = %+v", got.Status.ModelMounts)
 	}
-	if m := got.Status.ModelMounts[0]; m.ClaimName != "mcache-qwen2-rwx" || m.MountPath != testCachePath {
+	if m := got.Status.ModelMounts[0]; m.ClaimName != testClaimName || m.MountPath != testCachePath {
 		t.Fatalf("status.modelMounts = %+v", got.Status.ModelMounts)
 	}
 	if len(got.Spec.ModelMounts) != 1 || len(got.Spec.SharedStorage) != 0 {
@@ -148,16 +154,16 @@ func TestModelMountsWaitForUnresolvedCache(t *testing.T) {
 func TestModelMountsRejectPathConflict(t *testing.T) {
 	tk := freshTask("conflicted", 1, 1)
 	tk.Spec.SharedStorage = []trainjobv1alpha1.StorageMount{
-		{ClaimName: "datasets", MountPath: testCachePath},
+		{ClaimName: testDatasetsClaim, MountPath: testCachePath},
 	}
 	tk.Spec.ModelMounts = []trainjobv1alpha1.ModelMountSpec{{ModelCache: testCacheName}}
-	r, c := newReconciler(t, tk, modelCache(testCacheName, "Ready", "mcache-qwen2-rwx", ""))
+	r, c := newReconciler(t, tk, modelCache(testCacheName, "Ready", testClaimName, ""))
 
 	reconcileOnce(t, r, tk.Name)
 
 	got := getTask(t, c, tk.Name)
 	cond := meta.FindStatusCondition(got.Status.Conditions, ConditionModelMountsReady)
-	if cond == nil || cond.Reason != "MountPathConflict" {
+	if cond == nil || cond.Reason != reasonMountPathConflict {
 		t.Fatalf("condition = %+v", cond)
 	}
 }
@@ -175,5 +181,91 @@ func TestTasksForModelCache(t *testing.T) {
 	other := modelCache("other-cache", "Ready", "c", "")
 	if reqs := r.tasksForModelCache(context.Background(), other); len(reqs) != 0 {
 		t.Fatalf("requests = %+v, want none for an unmounted cache", reqs)
+	}
+}
+
+// Mount paths overlap when one equals the other or nests under it, whatever
+// the claim, matching the webhook's rule for sharedStorage and publicData.
+// A nested mount silently hides part of the outer volume, and two mounts at
+// one path make the Pod invalid.
+func TestModelMountsRejectOverlappingPaths(t *testing.T) {
+	cases := []struct {
+		name       string
+		storage    []trainjobv1alpha1.StorageMount
+		publicData *trainjobv1alpha1.StorageMount
+		mountPath  string
+		claim      string
+		reason     string
+	}{
+		{
+			name:      "nested under sharedStorage with another claim",
+			storage:   []trainjobv1alpha1.StorageMount{{ClaimName: testDatasetsClaim, MountPath: "/models"}},
+			mountPath: "/models/qwen2-cache", claim: testClaimName, reason: reasonMountPathConflict,
+		},
+		{
+			name:      "equal path with the same claim",
+			storage:   []trainjobv1alpha1.StorageMount{{ClaimName: testClaimName, MountPath: testCachePath}},
+			mountPath: testCachePath, claim: testClaimName, reason: reasonMountPathConflict,
+		},
+		{
+			name:       "nested under publicData",
+			publicData: &trainjobv1alpha1.StorageMount{ClaimName: "public", MountPath: "/data"},
+			mountPath:  "/data/models/qwen2-cache", claim: testClaimName, reason: reasonMountPathConflict,
+		},
+		{
+			name:      "platform shared memory",
+			mountPath: "/dev/shm", claim: testClaimName, reason: "InvalidMountPath",
+		},
+		{
+			name:      "sibling path sharing a name prefix is allowed",
+			storage:   []trainjobv1alpha1.StorageMount{{ClaimName: testDatasetsClaim, MountPath: "/models/qwen2"}},
+			mountPath: testCachePath, claim: testClaimName, reason: "",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tk := freshTask("overlap", 1, 1)
+			tk.Spec.SharedStorage = tc.storage
+			tk.Spec.PublicData = tc.publicData
+			tk.Spec.ModelMounts = []trainjobv1alpha1.ModelMountSpec{{
+				ModelCache: testCacheName, MountPath: tc.mountPath,
+			}}
+			r, c := newReconciler(t, tk, modelCache(testCacheName, "Ready", tc.claim, ""))
+
+			reconcileOnce(t, r, tk.Name)
+
+			cond := meta.FindStatusCondition(getTask(t, c, tk.Name).Status.Conditions, ConditionModelMountsReady)
+			if cond == nil {
+				t.Fatalf("no ModelMountsReady condition")
+			}
+			if tc.reason == "" {
+				if cond.Status != metav1.ConditionTrue {
+					t.Fatalf("condition = %+v, want ready", cond)
+				}
+				return
+			}
+			if cond.Reason != tc.reason {
+				t.Fatalf("condition = %+v, want reason %s", cond, tc.reason)
+			}
+		})
+	}
+}
+
+// Two ModelCaches cannot share one explicit mount path.
+func TestModelMountsRejectTwoCachesAtOnePath(t *testing.T) {
+	tk := freshTask("twins", 1, 1)
+	tk.Spec.ModelMounts = []trainjobv1alpha1.ModelMountSpec{
+		{ModelCache: "cache-a", MountPath: "/models/shared"},
+		{ModelCache: "cache-b", MountPath: "/models/shared"},
+	}
+	r, c := newReconciler(t, tk,
+		modelCache("cache-a", "Ready", "mcache-a-rwx", ""),
+		modelCache("cache-b", "Ready", "mcache-a-rwx", ""))
+
+	reconcileOnce(t, r, tk.Name)
+
+	cond := meta.FindStatusCondition(getTask(t, c, tk.Name).Status.Conditions, ConditionModelMountsReady)
+	if cond == nil || cond.Reason != reasonMountPathConflict {
+		t.Fatalf("condition = %+v, want MountPathConflict", cond)
 	}
 }

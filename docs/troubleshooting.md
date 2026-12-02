@@ -180,8 +180,8 @@ kubectl -n NS get traintask NAME \
 | `InstanceTypeUnavailable` | `spec.instanceTypeRef` 指向的机型不存在，或 workspace API 未安装 | 确认 `kubectl get instancetypes`（cluster-scoped，资源名以 workspace CRD 为准）；修正名字，或安装 workspace API |
 | `ModelCacheUnavailable` | `ModelCache` 不存在，或 ModelHub API 未安装 | `kubectl -n NS get modelcaches`（资源名以 ModelHub CRD 为准） |
 | `ModelCacheNotReady` | ModelCache 尚无挂载信息，通常仍在预热 | 等待缓存就绪 |
-| `InvalidMountPath` | `mountPath` 不是绝对路径 | 修正 |
-| `MountPathConflict` | `modelMounts` 与 `sharedStorage`、`publicData` 或另一个 `modelMounts` 解析到完全相同的路径，且 claim 不同 | 修改其中一个 `mountPath`。`modelMounts` 只能通过 `rerun` 修改。前缀重叠不会报此错误，需要自行避免 |
+| `InvalidMountPath` | `mountPath` 不是绝对路径，或与 `/dev/shm` 重叠 | 修正 |
+| `MountPathConflict` | `modelMounts` 与 `sharedStorage`、`publicData` 或另一个 `modelMounts` 的路径相等或互相嵌套 | 修改其中一个 `mountPath`。`modelMounts` 只能通过 `rerun` 修改 |
 
 条件恢复后任务自动继续，不需要手动操作。`instanceTypeRef` 与 `modelMounts` 属于冻结字段，修改它们需要 `rerun`。
 
