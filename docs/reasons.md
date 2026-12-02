@@ -57,7 +57,7 @@
 
 注意两点：
 
-- **`MaxRuntimeExceeded` 还有一条经由 TrainJob 的路径。** `trainJobOutcome` 在 TrainJob 的 `Failed` 条件原因为 `DeadlineExceeded` 时返回 `MaxRuntimeExceeded`，随后走 `finishRound`，按**重启预算**计数并进入 `Recovering`，直到预算耗尽才 `Failed/RestartsExhausted`。这与计量时长触发的直接终止（`endRun`）行为不同。本仓库渲染的 TrainJob 不设置 `activeDeadlineSeconds`，所以这条路径只在外部设置了 deadline 时出现。
+- **`MaxRuntimeExceeded` 还有一条经由 TrainJob 的路径。** 外部为 TrainJob 设置的 `activeDeadlineSeconds` 到期后，TrainJob 的 `Failed` 条件原因为 `DeadlineExceeded`，`trainJobOutcome` 返回 `MaxRuntimeExceeded`，同样经由 `endRun` 直接终止，不经过重启预算。本仓库渲染的 TrainJob 不设置 `activeDeadlineSeconds`，所以这条路径只在外部设置了 deadline 时出现。
 - `Recovering` 阶段的 `status.reason` 保存的是**上一轮**的结束原因，它不是终态。
 
 ## 3. Condition

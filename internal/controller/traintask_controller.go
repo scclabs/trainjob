@@ -561,14 +561,14 @@ func (r *TrainTaskReconciler) observeRound(ctx context.Context, task *trainjobv1
 		// status would requeue forever and never reach Succeeded or Failed.
 		if done, reason := trainJobOutcome(tj); done {
 			r.openSegmentFromPods(task, pods, now)
-			return r.finishRound(ctx, task, round, now, reason, "", delta)
+			return r.concludeRound(ctx, task, round, now, reason, delta)
 		}
 		return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
 	}
 
 	// Running: the TrainJob condition decides the round's outcome.
 	if done, reason := trainJobOutcome(tj); done {
-		return r.finishRound(ctx, task, round, now, reason, "", delta)
+		return r.concludeRound(ctx, task, round, now, reason, delta)
 	}
 	if failed := r.detectWorkerFailure(ctx, task, pods, now); failed != "" {
 		return r.finishRound(ctx, task, round, now, failed, "", delta)
@@ -1262,6 +1262,19 @@ func (r *TrainTaskReconciler) recomputeMetered(task *trainjobv1alpha1.TrainTask)
 // the field: it clears it on admission and sets it again on eviction.
 func suspended(tj *trainerv1alpha1.TrainJob) bool {
 	return tj.Spec.Suspend != nil && *tj.Spec.Suspend
+}
+
+// concludeRound records the outcome of a round whose TrainJob turned terminal.
+// A TrainJob deadline (MaxRuntimeExceeded) ends the run like the operator's own
+// maxRuntimeSeconds: the next round would be rendered without the deadline, so
+// retrying would silently drop the limit. Other outcomes go through finishRound.
+func (r *TrainTaskReconciler) concludeRound(ctx context.Context, task *trainjobv1alpha1.TrainTask,
+	round render.Round, now time.Time, reason string, delta *roundMetricDelta) (ctrl.Result, error) {
+	if reason == trainjobv1alpha1.ReasonMaxRuntimeExceeded {
+		r.endRun(task, now, reason, delta)
+		return r.maybeCleanupTTL(ctx, task, now), nil
+	}
+	return r.finishRound(ctx, task, round, now, reason, "", delta)
 }
 
 // trainJobOutcome extracts a terminal outcome from TrainJob conditions.
