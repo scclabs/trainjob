@@ -11,11 +11,11 @@
 | [nccl-single-node.yaml](nccl-single-node.yaml) | 单机 8 卡 NCCL all-reduce 基准，同时覆盖 Kueue（如已配置队列）、worker 渲染、计量与看板 | 8 张 A100 的节点；nccl-tests 镜像；命名空间 `trainjob-demo` | 未验证：没有在 GPU 集群上运行 |
 | [nccl-multi-node.yaml](nccl-multi-node.yaml) | 双机 16 卡跨节点 NCCL，验证 `NNODES`、`NODE_RANK`、`MASTER_ADDR`、`hostNetwork` 与 `rdma/hca` 的渲染 | 两个 8 卡节点，支持 RDMA；只需 nccl-tests 开发镜像（CUDA 源码内嵌） | 未验证：多机 RDMA 没有在集群中验证 |
 
-`nccl-multi-node.yaml` 的 CUDA 源码来自 [multi-node-allreduce.cu](multi-node-allreduce.cu)，内嵌在 YAML 的 ConfigMap 中。修改 `.cu` 后用 `make example-multi-node` 重新生成 YAML，不要直接编辑 YAML 中的源码。
+`nccl-multi-node.yaml` 的 CUDA 源码来自 [multi-node-allreduce.cu](multi-node-allreduce.cu)，内嵌在 YAML 的 `command` 中。修改 `.cu` 后用 `make example-multi-node` 重新生成 YAML，不要直接编辑 YAML 中的源码。
 
 ## Kueue 队列参考
 
-这些文件给集群管理员使用，创建 `ResourceFlavor`、`ClusterQueue` 与 `LocalQueue`。`TrainTask` 只通过 `spec.queueName` 引用队列名，不会创建这些对象。需要 Kueue v0.20.2 或兼容的 `kueue.x-k8s.io/v1beta2`。
+这些文件给集群管理员使用，创建 `ResourceFlavor`、`ClusterQueue` 与 `LocalQueue`。`TrainTask` 只通过 `spec.queueName` 引用队列名，不会创建这些对象。已在 Kueue v0.20.2（`kueue.x-k8s.io/v1beta2`）上验证。
 
 | 文件 | 用途 | 与其它文件的关系 |
 | --- | --- | --- |
@@ -36,7 +36,9 @@
 | `05-queue.yaml` | GPU 整任务成组排队，需要 `queues-gpu-small.yaml` | 是 |
 | `06-queue-cpu.yaml` | 无 GPU 的成组排队，需要 `queues-cpu.yaml` | 是 |
 
-这六个场景只使用 `busybox` 镜像，不需要 GPU。仓库记录显示，它们在本地测试集群的 `make test-e2e` 运行中通过（2026-12-01，见 PR #52 的验证记录）。该测试集群没有 GPU，也没有安装 cert-manager。
+场景 01 至 04 与 06 只使用 `busybox` 镜像，不需要 GPU。场景 05 的每个 worker 请求 3 张 GPU。在没有 GPU 节点的集群上，05 只能验证 Kueue 的准入：第一个任务被准入，其余保持 `Queued`，被准入的 GPU 任务的 Pod 停在 `Pending`，阶段停在 `Starting`，不会进入 `Running`。这是 `test/e2e/verify.sh` 中的断言。
+
+仓库记录显示，六个场景在本地测试集群的 `make test-e2e` 中全部通过（2026-12-01，见 PR #52 的验证记录）。该集群没有 GPU 节点，PR 中也注明未覆盖 GPU、RoCE 与 BenchmarkSuite。
 
 ## 选择示例的建议
 
