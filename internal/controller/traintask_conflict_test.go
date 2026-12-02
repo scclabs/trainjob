@@ -26,6 +26,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
@@ -387,5 +388,107 @@ func TestSuccessMetricsCountOnce(t *testing.T) {
 	}
 	if n := taskTerminal(trainjobv1alpha1.PhaseSucceeded, trainjobv1alpha1.ReasonSucceeded) - terminalBefore; n != 1 {
 		t.Fatalf("terminal transitions = %v, want 1", n)
+	}
+}
+
+// injectOneStatusConflict returns a client whose first TrainTask status write
+// fails with a conflict, and the TrainJob key whose existence the tests check.
+func injectOneStatusConflict(t *testing.T, s *runtime.Scheme, objs ...client.Object) client.Client {
+	t.Helper()
+	conflicted := false
+	return fake.NewClientBuilder().
+		WithScheme(s).
+		WithStatusSubresource(&trainjobv1alpha1.TrainTask{}).
+		WithObjects(objs...).
+		WithInterceptorFuncs(interceptor.Funcs{
+			SubResourceUpdate: func(ctx context.Context, cl client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+				if _, ok := obj.(*trainjobv1alpha1.TrainTask); ok && !conflicted {
+					conflicted = true
+					return apierrors.NewConflict(
+						schema.GroupResource{Group: trainjobv1alpha1.GroupVersion.Group, Resource: trainTaskResource},
+						obj.GetName(), errors.New("injected conflict"))
+				}
+				return cl.SubResource(sub).Update(ctx, obj, opts...)
+			},
+		}).
+		Build()
+}
+
+// A lost status write on the max-runtime path must not delete the round before
+// the terminal status is durable; the requeued reconcile settles it once.
+func TestMaxRuntimeConflictKeepsRoundUntilPersisted(t *testing.T) {
+	tk := task("conflict-maxrt", 1, 0)
+	tk.Spec.RunID = 1
+	tk.Status.RunID = 1
+	tk.Spec.FaultTolerance.MaxRuntimeSeconds = 60
+	tk.Status.Phase = trainjobv1alpha1.PhaseRunning
+	tk.Status.Round = 1
+	tk.Status.StartedRound = 1
+	tk.Status.MeteredSeconds = 120
+	tj := &trainerv1alpha1.TrainJob{
+		Name:      render.Names(tk.Name, render.Round{RunID: 1, Round: 1}),
+		Namespace: tk.Namespace,
+	}
+	s := testScheme(t)
+	ownRoundJobs([]client.Object{tk, tj})
+	c := injectOneStatusConflict(t, s, tk, tj)
+	r, _ := newReconciler(t)
+	r.Client = c
+	r.Scheme = s
+	tjKey := types.NamespacedName{Namespace: tk.Namespace, Name: tj.Name}
+
+	reconcileOnce(t, r, tk.Name)
+	var still trainerv1alpha1.TrainJob
+	if err := c.Get(context.Background(), tjKey, &still); err != nil {
+		t.Fatalf("TrainJob must survive a lost terminal status write: %v", err)
+	}
+
+	reconcileOnce(t, r, tk.Name)
+	got := getTask(t, c, tk.Name)
+	if got.Status.Phase != trainjobv1alpha1.PhaseFailed || got.Status.Reason != trainjobv1alpha1.ReasonMaxRuntimeExceeded {
+		t.Fatalf("phase=%q reason=%q, want Failed/MaxRuntimeExceeded", got.Status.Phase, got.Status.Reason)
+	}
+	if got.Status.PreemptionCount != 0 {
+		t.Fatalf("preemptionCount=%d, want 0: the round must not read as platform-removed", got.Status.PreemptionCount)
+	}
+	if err := c.Get(context.Background(), tjKey, &still); !apierrors.IsNotFound(err) {
+		t.Fatalf("TrainJob should be deleted once the terminal status is durable, err=%v", err)
+	}
+}
+
+// Same ordering for a user stop: the round stays until the Stopped status is durable.
+func TestStopConflictKeepsRoundUntilPersisted(t *testing.T) {
+	tk := task("conflict-stop", 1, 0)
+	tk.Spec.RunID = 1
+	tk.Spec.DesiredState = trainjobv1alpha1.DesiredStateStopped
+	tk.Status.RunID = 1
+	tk.Status.Phase = trainjobv1alpha1.PhaseRunning
+	tk.Status.Round = 1
+	tk.Status.StartedRound = 1
+	tj := &trainerv1alpha1.TrainJob{
+		Name:      render.Names(tk.Name, render.Round{RunID: 1, Round: 1}),
+		Namespace: tk.Namespace,
+	}
+	s := testScheme(t)
+	ownRoundJobs([]client.Object{tk, tj})
+	c := injectOneStatusConflict(t, s, tk, tj)
+	r, _ := newReconciler(t)
+	r.Client = c
+	r.Scheme = s
+	tjKey := types.NamespacedName{Namespace: tk.Namespace, Name: tj.Name}
+
+	reconcileOnce(t, r, tk.Name)
+	var still trainerv1alpha1.TrainJob
+	if err := c.Get(context.Background(), tjKey, &still); err != nil {
+		t.Fatalf("TrainJob must survive a lost Stopped status write: %v", err)
+	}
+
+	reconcileOnce(t, r, tk.Name)
+	got := getTask(t, c, tk.Name)
+	if got.Status.Phase != trainjobv1alpha1.PhaseStopped {
+		t.Fatalf("phase=%q, want Stopped", got.Status.Phase)
+	}
+	if err := c.Get(context.Background(), tjKey, &still); !apierrors.IsNotFound(err) {
+		t.Fatalf("TrainJob should be deleted once Stopped is durable, err=%v", err)
 	}
 }

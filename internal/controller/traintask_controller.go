@@ -201,6 +201,7 @@ func (r *TrainTaskReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		logger.V(1).Info("Status updated", "phase", task.Status.Phase,
 			"run", task.Status.RunID, "round", task.Status.Round)
 	}
+	r.runDeferredDeletes(ctx, &task, delta)
 	return result, nil
 }
 
@@ -213,7 +214,7 @@ func (r *TrainTaskReconciler) reconcile(ctx context.Context, task *trainjobv1alp
 	// User stopped: close the segment, drop the round, release everything.
 	if !task.Spec.WantsRunning() {
 		if task.Status.Phase != trainjobv1alpha1.PhaseStopped {
-			r.stopRound(ctx, task, now, trainjobv1alpha1.ReasonUserStopped, delta)
+			r.stopRound(task, now, trainjobv1alpha1.ReasonUserStopped, delta)
 			task.Status.Phase = trainjobv1alpha1.PhaseStopped
 			task.Status.Reason = trainjobv1alpha1.ReasonUserStopped
 			task.Status.Message = "已停止：用户停止运行，worker 已释放"
@@ -266,7 +267,7 @@ func (r *TrainTaskReconciler) reconcile(ctx context.Context, task *trainjobv1alp
 	// Max runtime is measured on metered time, not wall clock.
 	r.accrueMetering(task, now)
 	if limit := task.Spec.FaultTolerance.MaxRuntimeSeconds; limit > 0 && task.Status.MeteredSeconds >= limit {
-		r.endRun(ctx, task, now, trainjobv1alpha1.ReasonMaxRuntimeExceeded, delta)
+		r.endRun(task, now, trainjobv1alpha1.ReasonMaxRuntimeExceeded, delta)
 		return r.maybeCleanupTTL(ctx, task, now), nil
 	}
 
@@ -389,7 +390,7 @@ func (r *TrainTaskReconciler) startOrQueue(ctx context.Context, task *trainjobv1
 	if task.Status.QueuedSince == nil {
 		task.Status.QueuedSince = timePtr(now)
 	}
-	if r.queueExpired(ctx, task, now, delta) {
+	if r.queueExpired(task, now, delta) {
 		return r.maybeCleanupTTL(ctx, task, now), nil
 	}
 
@@ -439,13 +440,13 @@ func (r *TrainTaskReconciler) renderOptions() render.Options {
 // TrainJob can wait for as long as Kueue keeps it out of the queue.
 // A timeout can also fire mid-restart, when the previous round was already
 // metered, so it closes whatever segment is open and drops stale round objects.
-func (r *TrainTaskReconciler) queueExpired(ctx context.Context, task *trainjobv1alpha1.TrainTask,
+func (r *TrainTaskReconciler) queueExpired(task *trainjobv1alpha1.TrainTask,
 	now time.Time, delta *roundMetricDelta) bool {
 	timeout := time.Duration(task.Spec.FaultTolerance.QueueTimeoutSeconds) * time.Second
 	if timeout <= 0 || task.Status.QueuedSince == nil || now.Sub(task.Status.QueuedSince.Time) <= timeout {
 		return false
 	}
-	r.stopRound(ctx, task, now, trainjobv1alpha1.ReasonQueueTimeout, delta)
+	r.stopRound(task, now, trainjobv1alpha1.ReasonQueueTimeout, delta)
 	task.Status.Phase = trainjobv1alpha1.PhaseInterrupted
 	task.Status.Reason = trainjobv1alpha1.ReasonQueueTimeout
 	task.Status.Message = "已中断：排队超时，未获得资源"
@@ -518,7 +519,7 @@ func (r *TrainTaskReconciler) observeRound(ctx context.Context, task *trainjobv1
 			if task.Status.QueuedSince == nil {
 				task.Status.QueuedSince = timePtr(now)
 			}
-			if r.queueExpired(ctx, task, now, delta) {
+			if r.queueExpired(task, now, delta) {
 				return r.maybeCleanupTTL(ctx, task, now), nil
 			}
 			task.Status.Phase = trainjobv1alpha1.PhaseQueued
@@ -590,6 +591,26 @@ var errStatusConflict = errors.New("round outcome status update conflicted")
 type roundMetricDelta struct {
 	roundTerminations map[string]int
 	taskTerminal      map[terminalKey]int
+
+	// deletions are round objects this decision removes. They are deleted only
+	// after the status recording the decision is durable (see runDeferredDeletes),
+	// so a lost status write cannot leave a round that is gone while the status
+	// still says it is running.
+	deletions []render.Round
+}
+
+// deferDelete schedules a round's objects for removal after the decision is persisted.
+func (d *roundMetricDelta) deferDelete(round render.Round) {
+	d.deletions = append(d.deletions, round)
+}
+
+// runDeferredDeletes removes the round objects scheduled by this reconcile.
+// It runs after the status write succeeded, or when nothing needed writing.
+func (r *TrainTaskReconciler) runDeferredDeletes(ctx context.Context, task *trainjobv1alpha1.TrainTask, delta *roundMetricDelta) {
+	for _, round := range delta.deletions {
+		r.deleteRound(ctx, task, round)
+	}
+	delta.deletions = nil
 }
 
 type terminalKey struct {
@@ -729,12 +750,12 @@ func (r *TrainTaskReconciler) terminal(task *trainjobv1alpha1.TrainTask,
 }
 
 // endRun closes an open segment and terminates the run.
-func (r *TrainTaskReconciler) endRun(ctx context.Context, task *trainjobv1alpha1.TrainTask,
+func (r *TrainTaskReconciler) endRun(task *trainjobv1alpha1.TrainTask,
 	now time.Time, reason string, delta *roundMetricDelta) {
 	r.closeSegment(task, now, reason)
 	delta.roundTermination(reason)
 	round := render.Round{RunID: task.Spec.RunID, Round: max(task.Status.Round, 1)}
-	r.deleteRound(ctx, task, round)
+	delta.deferDelete(round)
 	phase := trainjobv1alpha1.PhaseFailed
 	switch reason {
 	case trainjobv1alpha1.ReasonMaxRuntimeExceeded:
@@ -752,12 +773,12 @@ func (r *TrainTaskReconciler) endRun(ctx context.Context, task *trainjobv1alpha1
 }
 
 // stopRound closes the segment and removes the round's objects.
-func (r *TrainTaskReconciler) stopRound(ctx context.Context, task *trainjobv1alpha1.TrainTask,
+func (r *TrainTaskReconciler) stopRound(task *trainjobv1alpha1.TrainTask,
 	now time.Time, reason string, delta *roundMetricDelta) {
 	r.closeSegment(task, now, reason)
 	delta.roundTermination(reason)
 	round := render.Round{RunID: task.Spec.RunID, Round: max(task.Status.Round, 1)}
-	r.deleteRound(ctx, task, round)
+	delta.deferDelete(round)
 	task.Status.Workers = nil
 	task.Status.StartingStep = ""
 	task.Status.QueuedSince = nil
