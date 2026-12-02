@@ -27,12 +27,12 @@ Operator 自己渲染每一轮的 `TrainingRuntime`（而不是复用它人写�
 | 排队与整任务成组调度（同批次进出） | 交给 Kueue：`TrainJob` 打 `kueue.x-k8s.io/queue-name` 标签并以 `spec.suspend: true` 创建，Kueue 在 LocalQueue 配额足够时整任务 unsuspend |
 | 队列选择 | 全局默认 `--default-queue-name`（Helm `controller.defaultQueueName`），单任务用 `spec.queueName` 覆盖；`none` 表示该任务跳过 Kueue，两者都为空则整站不走 Kueue |
 | 排队超时（默认 24h） | `spec.faultTolerance.queueTimeoutSeconds` → `Interrupted/QueueTimeout`；operator 删除仍挂起的 `TrainJob` |
-| 自动重启（默认 10 次，1–100） | `restartCount` / `maxRestarts`，每轮新建 `TrainingRuntime`+`TrainJob`，RUN_ID 不变 |
+| 自动重启（默认 10 次，0–100） | `restartCount` / `maxRestarts`，每轮新建 `TrainingRuntime`+`TrainJob`，RUN_ID 不变 |
 | 抢占重排（默认 40 次） | `preemptionCount`：operator 删掉当前轮 `TrainJob` 即计一次，不消耗用户重启预算 |
 | 节点故障隔离（≤8 台 FIFO） | `status.excludedNodes` → 下一轮 `nodeAffinity` 的 `hostname NotIn` |
 | 启动失败判定 | 镜像拉取/配置错误 + 准入后 15 分钟启动超时（排队时长不计入），均计入重启预算 |
 | 按段落计量 | `status.segments[]`：从所有 worker Running 到本轮结束，记录该段时长与节点/GPU 数，并汇总 `meteredSeconds` 与 `meteredGPUSeconds` |
-| 最长运行时长（1–720h，默认 168h） | 按**计量时长**累计判定，超时 `Failed/MaxRuntimeExceeded` |
+| 最长运行时长（60 秒–720h，默认 168h） | 按**计量时长**累计判定，超时 `Failed/MaxRuntimeExceeded` |
 | 停止 / 继续 / 重跑 | `spec.desiredState`，或注解 `trainjob.scclabs.dev/action=stop\|continue\|rerun=<id>` |
 | `/dev/shm` 为内存的 50% | `--shared-memory-ratio`（默认 0.5），Memory emptyDir 挂到 `/dev/shm` |
 | 多机 + 8 卡自动 RoCE | worker>1 且每 worker ≥8 卡时自动 `hostNetwork` + `rdma/hca`（可通过 `spec.rdma` 与 `--rdma-resource-name`/`--rdma-per-worker` 覆盖） |
@@ -48,6 +48,14 @@ Operator 自己渲染每一轮的 `TrainingRuntime`（而不是复用它人写�
 `MASTER_ADDR`（`<jobset>-node-0-0.<jobset>`，由 JobSet 的 headless Service 解析）、
 `MASTER_PORT`、`TASK_ID`、`RUN_ID`、`RESTART_COUNT`，以及 Trainer 注入的 `PET_*`。
 这些名字对用户保留，webhook 会拒绝覆盖它们的同名 env。
+
+## 文档
+
+- [架构说明](docs/architecture.md)：轮次模型、调谐骨架、阶段机、预算与计量规则。
+- [CRD 参考](docs/crd-reference.md)：TrainTask、TrainTaskGroup、BenchmarkSuite 的字段、默认值与约束。
+- [Reason 与状态参考](docs/reasons.md)：阶段、原因码、Condition、Event 与 Prometheus 指标。
+- [排障手册](docs/troubleshooting.md)：按现象组织的排查步骤。
+- [验收场景](examples/verification/README.md)：端到端验收用例与期望结果。
 
 ## 安装
 
@@ -234,7 +242,7 @@ spec:
 
 - 只读挂载 `ModelCache.status.mountSpec.claimName` + `subPath`（共享文件系统缓存未渲染 mountSpec 时回退 `spec.sharedFilesystem.pvcName`）；
 - 展开只在内存中进行，存储的 spec 保持用户提交的内容，`status.modelMounts` 记录实际挂载坐标；
-- 缓存尚无 claim（`WarmingUp` 等）或 ModelHub 未安装时任务挂起，附 `ModelMountsReady=False` 条件；挂载路径与 `sharedStorage`/`publicData` 冲突时以 `MountPathConflict` 拒绝启动；
+- 缓存尚无 claim（`WarmingUp` 等）或 ModelHub 未安装时任务挂起，附 `ModelMountsReady=False` 条件；两个 `modelMounts` 条目解析到同一路径且指向不同 claim 时以 `MountPathConflict` 挂起；`modelMounts` 与 `sharedStorage`/`publicData` 之间不做冲突检查；
 - 与其它 worker 规格一样，`modelMounts` 只能通过重跑修改。
 
 只读看板：`/`（任务表、阶段、规模、重启/抢占、节点、计量），`/api/tasks`（同一份数据的 JSON），
@@ -250,7 +258,9 @@ make docker-buildx IMG=ghcr.io/<owner>/trainjob:dev PLATFORMS=linux/amd64,linux/
 helm template tp charts/trainjob --namespace trainjob-system
 ```
 
-测试分两层：`internal/render` 校验渲染出的 pod/runtime 规格（RDMA、`/dev/shm`、环境变量、
+测试分三层：`make test` 的单元测试（`internal/render` 与 `internal/controller`，fake client）、`make test-contract`（envtest，校验 CRD 与渲染产物是否通过真实 Trainer CRD，不启动控制器），以及 `KUBECONFIG=... make test-e2e` 的验收场景（见 `examples/verification/README.md`，需真实集群）。
+
+单元测试的覆盖：`internal/render` 校验渲染出的 pod/runtime 规格（RDMA、`/dev/shm`、环境变量、
 亲和性、存储、命令），`internal/controller` 用 fake client 跑状态机（抢占计数、预算耗尽、
 计量与最长运行时长、Kueue 排队与准入（suspend 语义）、排队超时、节点隔离（FIFO 淘汰）、停止/继续/重跑）。
 
