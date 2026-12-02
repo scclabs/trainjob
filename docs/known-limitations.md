@@ -8,16 +8,7 @@
 
 ## 1. 文档与代码不一致
 
-### 1.1 `MountPathConflict` 只比较完全相等的路径
-
-- **现象**：`modelMounts` 与 `sharedStorage` 或 `publicData` 的挂载路径不完全相同、但存在前缀关系时（例如 `/models` 与 `/models/qwen2`），任务不会被拒绝。
-- **代码行为**：`resolveModelMounts`（`internal/controller/modelmounts.go`）用一张以清理后路径为键的表检查冲突。该表由 `sharedStorage` 与 `publicData` 初始化，再加入每个 `modelMount` 的路径。只有路径完全相等且 claim 不同时，才以 `MountPathConflict` 挂起。claim 相同的完全相等路径允许通过。
-- **依据**：`internal/controller/modelmounts.go` 约第 58–64 行与第 107–110 行；测试 `TestModelMountsRejectPathConflict` 覆盖了 sharedStorage 的完全相等情况。
-- **影响**：前缀重叠的挂载不会被拒绝，可能在运行时才暴露覆盖问题。`sharedStorage` 与 `publicData` 之间的重叠由 webhook 的 `validateMounts` 检查（该检查使用前缀重叠），但 `modelMounts` 不经过它。
-- **状态**：`待决定`。需要决定是在代码中增加前缀重叠检查，还是接受现状。文档以现状为准。
-- **更正**：早先版本的本文与 `docs/crd-reference.md` §4、`docs/reasons.md` 写过"代码不检查 `sharedStorage`"，这一说法是错的，已在本条目修正。
-
-### 1.2 `DeadlineExceeded` 计入重启预算，而不是直接终止
+### 1.1 `DeadlineExceeded` 计入重启预算，而不是直接终止
 
 - **现象**：文档容易让人以为，最长运行时长到达时任务会直接进入 `Failed/MaxRuntimeExceeded`。
 - **代码行为**：有两条路径。

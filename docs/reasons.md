@@ -78,8 +78,8 @@
 | `ModelMountsReady` | True | `ModelCachesBound` | 所有 `modelMounts` 已解析 |
 | `ModelMountsReady` | False | `ModelCacheUnavailable` | ModelCache 不存在或 ModelHub API 未安装 |
 | `ModelMountsReady` | False | `ModelCacheNotReady` | ModelCache 既没有 `status.mountSpec.claimName`，也没有 `spec.sharedFilesystem.pvcName`（错误信息中附带其 `status.phase`） |
-| `ModelMountsReady` | False | `InvalidMountPath` | `mountPath` 不合法 |
-| `ModelMountsReady` | False | `MountPathConflict` | `modelMounts` 条目与 `sharedStorage`、`publicData` 或其它 `modelMounts` 解析到完全相同的路径，但指向不同的 claim。只比较完全相等的路径，前缀重叠不检查，见 [已知限制 §1.1](known-limitations.md#11-mountpathconflict-只比较完全相等的路径) |
+| `ModelMountsReady` | False | `InvalidMountPath` | `mountPath` 不合法，或与 `/dev/shm` 重叠 |
+| `ModelMountsReady` | False | `MountPathConflict` | `modelMounts` 条目与 `sharedStorage`、`publicData` 或其它 `modelMounts` 的路径相等或互相嵌套，与 claim 是否相同无关 |
 
 `InstanceTypeReady` 与 `ModelMountsReady` 为 False 时，任务不推进阶段，也不创建 TrainingRuntime。条件恢复为 True 后自动继续。
 
