@@ -54,6 +54,7 @@ Operator 自己渲染每一轮的 `TrainingRuntime`（而不是复用它人写�
 - [使用指南](docs/user-guide.md)：按场景说明挂载数据、密钥、队列、批量实验与基准测试。
 - [安全与权限](docs/security.md)：operator 与用户的权限边界、凭据路径、看板与指标的暴露面。
 - [已知限制](docs/known-limitations.md)：文档与代码的偏差、未修复的缺陷、尚未验证的能力。
+- [设计决策](docs/design-decisions.md)：关键取舍与代码体现；理由未记录的条目已标明。
 - [架构说明](docs/architecture.md)：轮次模型、调谐骨架、阶段机、预算与计量规则。
 - [CRD 参考](docs/crd-reference.md)：TrainTask、TrainTaskGroup、BenchmarkSuite 的字段、默认值与约束。
 - [Reason 与状态参考](docs/reasons.md)：阶段、原因码、Condition、Event 与 Prometheus 指标。
