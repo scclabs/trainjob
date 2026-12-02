@@ -60,6 +60,7 @@ Operator 自己渲染每一轮的 `TrainingRuntime`（而不是复用它人写�
 - [Reason 与状态参考](docs/reasons.md)：阶段、原因码、Condition、Event 与 Prometheus 指标。
 - [运维手册](docs/operations.md)：版本依赖、安装与升级回滚、指标与告警建议。
 - [排障手册](docs/troubleshooting.md)：按现象组织的排查步骤。
+- [示例索引](examples/README.md)：示例 TrainTask、Kueue 队列参考配置与各自的前置条件、验证状态。
 - [验收场景](examples/verification/README.md)：端到端验收用例与期望结果。
 
 ## 安装
