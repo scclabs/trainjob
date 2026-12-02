@@ -246,7 +246,7 @@ spec:
 
 - 只读挂载 `ModelCache.status.mountSpec.claimName` + `subPath`（共享文件系统缓存未渲染 mountSpec 时回退 `spec.sharedFilesystem.pvcName`）；
 - 展开只在内存中进行，存储的 spec 保持用户提交的内容，`status.modelMounts` 记录实际挂载坐标；
-- 缓存尚无 claim（`WarmingUp` 等）或 ModelHub 未安装时任务挂起，附 `ModelMountsReady=False` 条件；两个 `modelMounts` 条目解析到同一路径且指向不同 claim 时以 `MountPathConflict` 挂起；`modelMounts` 与 `sharedStorage`/`publicData` 之间不做冲突检查；
+- 缓存尚无 claim（`WarmingUp` 等）或 ModelHub 未安装时任务挂起，附 `ModelMountsReady=False` 条件；`modelMounts` 与 `sharedStorage`、`publicData` 或另一个 `modelMounts` 解析到完全相同的路径且 claim 不同时以 `MountPathConflict` 挂起（只比较完全相等的路径，不检查前缀重叠）；
 - 与其它 worker 规格一样，`modelMounts` 只能通过重跑修改。
 
 只读看板：`/`（任务表、阶段、规模、重启/抢占、节点、计量），`/api/tasks`（同一份数据的 JSON），

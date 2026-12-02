@@ -233,6 +233,6 @@ efficiency = (当前值 / 当前 workers) / (基线值 / 基线 workers) × 100
 | --- | --- | --- |
 | `maxRestarts` 范围 | 1–100 | 0–100 |
 | `maxRuntimeSeconds` 范围 | 1–720h | 60 秒–720h |
-| `modelMounts` 与 `sharedStorage` 的路径冲突 | README 写“冲突时以 `MountPathConflict` 拒绝启动” | 代码只检查两个 `modelMounts` 之间的冲突；`sharedStorage` 与 `publicData` 之间的重叠由 webhook 检查，`modelMounts` 与它们之间无检查 |
+| `modelMounts` 与 `sharedStorage`、`publicData` 的路径冲突 | README 写“冲突时以 `MountPathConflict` 拒绝启动” | 一致，但只比较**完全相等**的路径：路径相同且 claim 不同时挂起为 `MountPathConflict`，claim 相同则允许；前缀重叠（如 `/models` 与 `/models/qwen2`）不检查。`sharedStorage` 与 `publicData` 之间的前缀重叠由 webhook 检查 |
 
 以上差异属于文档漂移，需要修正 README、marker 或代码之一。本文档按代码记录。

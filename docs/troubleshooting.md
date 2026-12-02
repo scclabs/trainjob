@@ -181,7 +181,7 @@ kubectl -n NS get traintask NAME \
 | `ModelCacheUnavailable` | `ModelCache` 不存在，或 ModelHub API 未安装 | `kubectl -n NS get modelcaches`（资源名以 ModelHub CRD 为准） |
 | `ModelCacheNotReady` | ModelCache 尚无挂载信息，通常仍在预热 | 等待缓存就绪 |
 | `InvalidMountPath` | `mountPath` 不是绝对路径 | 修正 |
-| `MountPathConflict` | 两个 `modelMounts` 条目解析到同一路径但指向不同的 claim | 修改其中一个 `mountPath`。`modelMounts` 只能通过 `rerun` 修改 |
+| `MountPathConflict` | `modelMounts` 与 `sharedStorage`、`publicData` 或另一个 `modelMounts` 解析到完全相同的路径，且 claim 不同 | 修改其中一个 `mountPath`。`modelMounts` 只能通过 `rerun` 修改。前缀重叠不会报此错误，需要自行避免 |
 
 条件恢复后任务自动继续，不需要手动操作。`instanceTypeRef` 与 `modelMounts` 属于冻结字段，修改它们需要 `rerun`。
 
