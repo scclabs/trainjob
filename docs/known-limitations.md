@@ -27,21 +27,15 @@
 - **影响**：如果外部为 TrainJob 设置了 `activeDeadlineSeconds`，超时会反复重试直到耗尽重启预算，而不是立即终止。本仓库渲染的 TrainJob 不设置该字段，因此这条路径只在外部设置时出现。
 - **状态**：`待决定`。是把它改为直接终止，还是接受现状并更新文档。
 
-## 2. 已知缺陷
+## 2. 当前行为的注意事项
 
-### 2.1 `endRun` 在状态落库之前删除本轮对象
+以下不是缺陷，但与用户的直觉不符。
 
-- **现象**：达到最长运行时长时，如果 `Status().Update` 发生冲突，下一次调谐可能把本轮记为 `Preempted`，并错误地计入抢占预算。
-- **代码行为**：`endRun` 先调用 `deleteRound`，再由 Reconcile 收尾处的 `Status().Update` 持久化结束状态。若写入冲突，内存中的 `StartedRound` 丢失，而 TrainJob 已被删除。下一次调谐在 `IsNotFound` 分支中，因 `StartedRound` 已为 0，走的仍是"本轮 TrainJob 被平台删除"的分支。
-- **依据**：`endRun`（`internal/controller/traintask_controller.go` 约第 732–737 行）与 `IsNotFound` 分支（约第 285 行）。
-- **影响**：主要影响原因码与语义（抢占统计被误加），不影响训练本身。
-- **状态**：`已知缺陷`，未修复。修复方向是把 `deleteRound` 移到状态落库成功之后。修复时需要同时检查 `IsNotFound` 分支的同类问题。
-
-### 2.2 失败轮次的 Pod 在记录后立即删除
+### 2.1 失败轮次的 Pod 在记录后立即删除
 
 - **现象**：失败的训练进程日志无法通过 `kubectl logs` 事后获取。
 - **代码行为**：`finishRound` 记录结果后立即调用 `deleteRound`，删除本轮的 TrainJob、TrainingRuntime 与 Pod。
-- **依据**：`internal/controller/traintask_controller.go` 第 708 行附近。
+- **依据**：`internal/controller/traintask_controller.go` 中 `finishRound` 的 `deleteRound` 调用（约第 729 行）。
 - **影响**：排查失败原因需要依赖外部日志系统，或训练代码自己把日志写到持久化存储。
 - **状态**：这是当前的设计行为，不是缺陷。记录在此处是因为它与用户的直觉不符。见 [排障手册 §4](troubleshooting.md#4-任务反复失败最终-failedrestartsexhausted)。
 
