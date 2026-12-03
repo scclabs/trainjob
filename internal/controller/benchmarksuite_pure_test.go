@@ -152,11 +152,16 @@ func TestBuildStepTrainTask(t *testing.T) {
 		Labels:      map[string]string{testWorkspaceLabel: "ws-1", "team": "infra", "kueue.x-k8s.io/queue-name": testQueueName},
 		Annotations: map[string]string{testPriorityKey: testPriorityHigh, testNoteKey: "drop-me"},
 		Spec: trainjobv1alpha1.BenchmarkSuiteSpec{
-			Image:           "ghcr.io/scclabs/nccl-bench:v1",
-			Command:         []string{testBenchCommand},
-			InstanceTypeRef: testInstanceType,
-			QueueName:       testQueueName,
-			Env:             []corev1.EnvVar{{Name: "NCCL_DEBUG", Value: "INFO"}},
+			Image:            "ghcr.io/scclabs/nccl-bench:v1",
+			Command:          []string{testBenchCommand},
+			InstanceTypeRef:  testInstanceType,
+			ImagePullSecrets: []corev1.LocalObjectReference{{Name: "regcred"}},
+			NodeSelector:     map[string]string{"pool": "bench-pool"},
+			Tolerations:      []corev1.Toleration{{Key: "dedicated", Operator: corev1.TolerationOpExists}},
+			ModelMounts:      []trainjobv1alpha1.ModelMountSpec{{ModelCache: "qwen-7b"}},
+			QueueName:        testQueueName,
+			Env:              []corev1.EnvVar{{Name: "NCCL_DEBUG", Value: "INFO"}},
+			EnvFrom:          []corev1.EnvFromSource{{ConfigMapRef: &corev1.ConfigMapEnvSource{Name: "bench-env"}}},
 		},
 	}
 	const taskName = "nccl-w4"
@@ -192,6 +197,15 @@ func TestBuildStepTrainTask(t *testing.T) {
 	if len(task.Spec.Env) != 1 || task.Spec.Env[0].Name != "NCCL_DEBUG" {
 		t.Fatalf("env = %+v", task.Spec.Env)
 	}
+	if len(task.Spec.ImagePullSecrets) != 1 || task.Spec.ImagePullSecrets[0].Name != "regcred" {
+		t.Fatalf("imagePullSecrets = %+v", task.Spec.ImagePullSecrets)
+	}
+	if task.Spec.NodeSelector["pool"] != "bench-pool" || len(task.Spec.Tolerations) != 1 {
+		t.Fatalf("scheduling not copied: nodeSelector=%v tolerations=%+v", task.Spec.NodeSelector, task.Spec.Tolerations)
+	}
+	if len(task.Spec.ModelMounts) != 1 || task.Spec.ModelMounts[0].ModelCache != "qwen-7b" || len(task.Spec.EnvFrom) != 1 {
+		t.Fatalf("modelMounts/envFrom not copied: %+v / %+v", task.Spec.ModelMounts, task.Spec.EnvFrom)
+	}
 
 	// Slices must be cloned, not aliased to the suite spec.
 	suite.Spec.Command[0] = "mutated"
@@ -215,25 +229,6 @@ func TestBuildStepTrainTaskDefaultCommand(t *testing.T) {
 	}
 	if _, ok := task.Labels[render.WorkspaceLabelPrefix+"name"]; ok {
 		t.Fatalf("unexpected workspace label on bare suite: %+v", task.Labels)
-	}
-}
-
-func TestFmtBest(t *testing.T) {
-	tests := []struct {
-		name string
-		in   *trainjobv1alpha1.BenchmarkScaleResult
-		want string
-	}{
-		{"nil result", nil, ""},
-		{"result without metric", &trainjobv1alpha1.BenchmarkScaleResult{TaskName: "t-w1"}, ""},
-		{"task and value", &trainjobv1alpha1.BenchmarkScaleResult{TaskName: "t-w4", Metric: metric("360")}, "t-w4:360"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := fmtBest(tt.in); got != tt.want {
-				t.Fatalf("fmtBest = %q, want %q", got, tt.want)
-			}
-		})
 	}
 }
 

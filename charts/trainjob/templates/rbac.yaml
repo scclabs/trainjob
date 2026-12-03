@@ -6,42 +6,114 @@ metadata:
   labels:
     {{- include "trainjob.labels" . | nindent 4 }}
 rules:
-  - apiGroups: ["", "events.k8s.io"]
-    resources: ["events"]
-    verbs: ["create", "patch"]
-  - apiGroups: [""]
-    resources: ["nodes", "pods"]
-    verbs: ["get", "list", "watch"]
-  - apiGroups: [""]
-    resources: ["pods/log"]
-    verbs: ["get"]
-  - apiGroups: ["batch"]
-    resources: ["jobs"]
-    verbs: ["get", "list", "watch"]
-  - apiGroups: ["jobset.x-k8s.io"]
-    resources: ["jobsets"]
-    verbs: ["get", "list", "watch"]
-  - apiGroups: ["trainer.kubeflow.org"]
-    resources: ["trainjobs/status"]
-    verbs: ["get", "list", "watch"]
-  - apiGroups: ["trainer.kubeflow.org"]
-    resources: ["trainingruntimes", "trainjobs"]
-    verbs: ["create", "delete", "get", "list", "patch", "update", "watch"]
-  - apiGroups: ["trainjob.scclabs.dev"]
-    resources: ["traintasks", "traintaskgroups", "benchmarksuites"]
-    verbs: ["create", "delete", "get", "list", "patch", "update", "watch"]
-  - apiGroups: ["trainjob.scclabs.dev"]
-    resources: ["traintasks/finalizers", "traintaskgroups/finalizers", "benchmarksuites/finalizers"]
-    verbs: ["update"]
-  - apiGroups: ["trainjob.scclabs.dev"]
-    resources: ["traintasks/status", "traintaskgroups/status", "benchmarksuites/status"]
-    verbs: ["get", "patch", "update"]
-  - apiGroups: ["workspace.scclabs.dev"]
-    resources: ["instancetypes"]
-    verbs: ["get", "list", "watch"]
-  - apiGroups: ["modelhub.scclabs.dev"]
-    resources: ["modelcaches"]
-    verbs: ["get", "list", "watch"]
+  - apiGroups:
+    - ""
+    resources:
+    - nodes
+    - pods
+    verbs:
+    - get
+    - list
+    - watch
+  - apiGroups:
+    - ""
+    resources:
+    - pods/log
+    verbs:
+    - get
+  - apiGroups:
+    - ""
+    - events.k8s.io
+    resources:
+    - events
+    verbs:
+    - create
+    - patch
+  - apiGroups:
+    - batch
+    resources:
+    - jobs
+    verbs:
+    - get
+    - list
+    - watch
+  - apiGroups:
+    - jobset.x-k8s.io
+    resources:
+    - jobsets
+    verbs:
+    - get
+    - list
+    - watch
+  - apiGroups:
+    - modelhub.scclabs.dev
+    resources:
+    - modelcaches
+    verbs:
+    - get
+    - list
+    - watch
+  - apiGroups:
+    - trainer.kubeflow.org
+    resources:
+    - trainingruntimes
+    - trainjobs
+    verbs:
+    - create
+    - delete
+    - get
+    - list
+    - patch
+    - update
+    - watch
+  - apiGroups:
+    - trainer.kubeflow.org
+    resources:
+    - trainjobs/status
+    verbs:
+    - get
+    - list
+    - watch
+  - apiGroups:
+    - trainjob.scclabs.dev
+    resources:
+    - benchmarksuites
+    - traintaskgroups
+    - traintasks
+    verbs:
+    - create
+    - delete
+    - get
+    - list
+    - patch
+    - update
+    - watch
+  - apiGroups:
+    - trainjob.scclabs.dev
+    resources:
+    - benchmarksuites/finalizers
+    - traintaskgroups/finalizers
+    - traintasks/finalizers
+    verbs:
+    - update
+  - apiGroups:
+    - trainjob.scclabs.dev
+    resources:
+    - benchmarksuites/status
+    - traintaskgroups/status
+    - traintasks/status
+    verbs:
+    - get
+    - patch
+    - update
+  - apiGroups:
+    - workspace.scclabs.dev
+    resources:
+    - instancetypes
+    verbs:
+    - get
+    - list
+    - watch
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

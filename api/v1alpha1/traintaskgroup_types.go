@@ -78,6 +78,7 @@ type TrainTaskGroupMember struct {
 }
 
 // TrainTaskGroupSpec defines a batch of member TrainTasks or a hyperparameter sweep.
+// +kubebuilder:validation:XValidation:rule="(has(self.members) && size(self.members) > 0) != has(self.sweep)",message="exactly one of spec.members or spec.sweep must be set"
 type TrainTaskGroupSpec struct {
 	// Template provides default TrainTaskSpec fields shared by members or sweep trials.
 	// +optional

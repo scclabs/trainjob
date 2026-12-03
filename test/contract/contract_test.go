@@ -397,3 +397,142 @@ func TestWorkspaceInstanceTypeContract(t *testing.T) {
 		})
 	}
 }
+
+// TestTrainTaskCELValidation checks that CRD CEL rules enforce runID
+// monotonicity, frozen worker fields, reserved env names, and envFrom mutual
+// exclusion natively in kube-apiserver without any validating webhook.
+func TestTrainTaskCELValidation(t *testing.T) {
+	// 1. Create-time CEL rejections (reserved env & invalid envFrom).
+	createRejects := []struct {
+		name   string
+		mutate func(spec map[string]any)
+	}{
+		{"reserved TASK_ID env", func(s map[string]any) {
+			s["env"] = []any{map[string]any{"name": "TASK_ID", "value": "override"}}
+		}},
+		{"reserved PET_ prefix env", func(s map[string]any) {
+			s["env"] = []any{map[string]any{"name": "PET_NODE_RANK", "value": "0"}}
+		}},
+		{"envFrom neither ref", func(s map[string]any) {
+			s["envFrom"] = []any{map[string]any{"prefix": "APP_"}}
+		}},
+		{"envFrom both refs", func(s map[string]any) {
+			s["envFrom"] = []any{map[string]any{
+				"configMapRef": map[string]any{"name": "cm"},
+				"secretRef":    map[string]any{"name": "sec"},
+			}}
+		}},
+	}
+	for i, tc := range createRejects {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := minimalSpec()
+			tc.mutate(spec)
+			err := k8sClient.Create(ctx(t), newTrainTask(fmt.Sprintf("cel-create-%d", i), spec))
+			if err == nil || !apierrors.IsInvalid(err) {
+				t.Fatalf("got err = %v, want Invalid", err)
+			}
+		})
+	}
+
+	// 2. Update-time CEL transition rules.
+	tk := renderedTask("cel-update", 2, 1, func(tk *trainjobv1alpha1.TrainTask) {
+		tk.Spec.RunID = 2
+	})
+	if err := k8sClient.Create(ctx(t), tk); err != nil {
+		t.Fatalf("create baseline TrainTask: %v", err)
+	}
+
+	// Decreasing runID must be rejected.
+	dec := tk.DeepCopy()
+	dec.Spec.RunID = 1
+	if err := k8sClient.Update(ctx(t), dec); err == nil || !apierrors.IsInvalid(err) {
+		t.Fatalf("decreasing runID: got %v, want Invalid", err)
+	}
+
+	// Changing frozen fields at the same runID must be rejected.
+	for _, tc := range []struct {
+		name   string
+		mutate func(*trainjobv1alpha1.TrainTask)
+	}{
+		{"image", func(x *trainjobv1alpha1.TrainTask) { x.Spec.Image = "example/other:v2" }},
+		{"workers", func(x *trainjobv1alpha1.TrainTask) { x.Spec.Workers = 4 }},
+		{"instanceTypeRef", func(x *trainjobv1alpha1.TrainTask) { x.Spec.InstanceTypeRef = "gpu-5090-8x" }},
+		{"queueName", func(x *trainjobv1alpha1.TrainTask) { x.Spec.QueueName = "other-queue" }},
+	} {
+		t.Run("freeze-"+tc.name, func(t *testing.T) {
+			cur := &trainjobv1alpha1.TrainTask{}
+			if err := k8sClient.Get(ctx(t), client.ObjectKeyFromObject(tk), cur); err != nil {
+				t.Fatalf("get: %v", err)
+			}
+			tc.mutate(cur)
+			if err := k8sClient.Update(ctx(t), cur); err == nil || !apierrors.IsInvalid(err) {
+				t.Fatalf("mutating frozen %s without runID increment: got %v, want Invalid", tc.name, err)
+			}
+		})
+	}
+
+	// Updating lifecycle/mutable fields at the same runID must be allowed.
+	cur := &trainjobv1alpha1.TrainTask{}
+	if err := k8sClient.Get(ctx(t), client.ObjectKeyFromObject(tk), cur); err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	cur.Spec.Suspend = true
+	cur.Spec.Description = "paused for inspection"
+	cur.Spec.FaultTolerance.MaxRestarts = 5
+	if err := k8sClient.Update(ctx(t), cur); err != nil {
+		t.Fatalf("mutable field update rejected: %v", err)
+	}
+
+	// Incrementing runID must unlock frozen fields.
+	cur.Spec.RunID = 3
+	cur.Spec.Image = "example/nccl:v2"
+	cur.Spec.Workers = 4
+	if err := k8sClient.Update(ctx(t), cur); err != nil {
+		t.Fatalf("rerun with incremented runID rejected: %v", err)
+	}
+}
+
+// TestTrainTaskGroupCELValidation checks that members and sweep are mutually
+// exclusive at the apiserver CRD schema level.
+func TestTrainTaskGroupCELValidation(t *testing.T) {
+	neither := &trainjobv1alpha1.TrainTaskGroup{
+		Name: "cel-grp-neither", Namespace: testNamespace,
+		Spec: trainjobv1alpha1.TrainTaskGroupSpec{
+			Template: trainjobv1alpha1.TrainTaskSpec{Image: "example/train:v1", Command: []string{"echo hi"}},
+		},
+	}
+	if err := k8sClient.Create(ctx(t), neither); err == nil || !apierrors.IsInvalid(err) {
+		t.Fatalf("group with neither members nor sweep: got %v, want Invalid", err)
+	}
+
+	both := &trainjobv1alpha1.TrainTaskGroup{
+		Name: "cel-grp-both", Namespace: testNamespace,
+		Spec: trainjobv1alpha1.TrainTaskGroupSpec{
+			Template: trainjobv1alpha1.TrainTaskSpec{Image: "example/train:v1", Command: []string{"echo hi"}},
+			Members: []trainjobv1alpha1.TrainTaskGroupMember{
+				{Name: "m1", Spec: trainjobv1alpha1.TrainTaskSpec{Image: "example/train:v1", Command: []string{"echo hi"}}},
+			},
+			Sweep: &trainjobv1alpha1.TrainSweepSpec{
+				EnvKeys: []string{"LR"},
+				Values:  map[string][]string{"LR": {"1e-4"}},
+			},
+		},
+	}
+	if err := k8sClient.Create(ctx(t), both); err == nil || !apierrors.IsInvalid(err) {
+		t.Fatalf("group with both members and sweep: got %v, want Invalid", err)
+	}
+
+	valid := &trainjobv1alpha1.TrainTaskGroup{
+		Name: "cel-grp-sweep", Namespace: testNamespace,
+		Spec: trainjobv1alpha1.TrainTaskGroupSpec{
+			Template: trainjobv1alpha1.TrainTaskSpec{Image: "example/train:v1", Command: []string{"echo hi"}},
+			Sweep: &trainjobv1alpha1.TrainSweepSpec{
+				EnvKeys: []string{"LR"},
+				Values:  map[string][]string{"LR": {"1e-4"}},
+			},
+		},
+	}
+	if err := k8sClient.Create(ctx(t), valid); err != nil {
+		t.Fatalf("valid sweep group rejected: %v", err)
+	}
+}

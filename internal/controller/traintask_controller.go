@@ -18,7 +18,6 @@ package controller
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -28,6 +27,7 @@ import (
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -1463,23 +1463,15 @@ func timePtr(t time.Time) *metav1.Time {
 // equalStatus compares the fields this controller owns, ignoring LastTransitionTime
 // churn caused by re-evaluation of unchanged conditions.
 func equalStatus(a, b *trainjobv1alpha1.TrainTaskStatus) bool {
-	ac := append([]metav1.Condition{}, a.Conditions...)
-	bc := append([]metav1.Condition{}, b.Conditions...)
-	for i := range ac {
-		ac[i].LastTransitionTime = metav1.Time{}
+	if a == nil || b == nil {
+		return a == b
 	}
-	for i := range bc {
-		bc[i].LastTransitionTime = metav1.Time{}
+	if !equalConditions(a.Conditions, b.Conditions) {
+		return false
 	}
-	aa, _ := json.Marshal(struct {
-		S    trainjobv1alpha1.TrainTaskStatus
-		Cond []metav1.Condition
-	}{*a, ac})
-	bb, _ := json.Marshal(struct {
-		S    trainjobv1alpha1.TrainTaskStatus
-		Cond []metav1.Condition
-	}{*b, bc})
-	return string(aa) == string(bb)
+	ac, bc := *a, *b
+	ac.Conditions, bc.Conditions = nil, nil
+	return equality.Semantic.DeepEqual(ac, bc)
 }
 
 // SetupWithManager sets up the controller with the Manager.
