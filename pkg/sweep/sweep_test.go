@@ -36,10 +36,10 @@ func TestExpandGridSweepAndTemplateEnv(t *testing.T) {
 		Namespace: "team-a",
 		Spec: trainjobv1alpha1.TrainTaskGroupSpec{
 			Template: trainjobv1alpha1.TrainTaskSpec{
-				Image:        testImage,
-				Command:      []string{"python train.py"},
-				Workers:      2,
-				InstanceType: "gpu.h100.8x",
+				Image:           testImage,
+				Command:         []string{"python train.py"},
+				Workers:         2,
+				InstanceTypeRef: "gpu.h100.8x",
 			},
 			Sweep: &trainjobv1alpha1.TrainSweepSpec{
 				Strategy: trainjobv1alpha1.SweepStrategyGrid,
@@ -63,8 +63,8 @@ func TestExpandGridSweepAndTemplateEnv(t *testing.T) {
 	if trials[0].Name != "lr-sweep-t-0" || trials[3].Name != "lr-sweep-t-3" {
 		t.Fatalf("unexpected names: %s, %s", trials[0].Name, trials[3].Name)
 	}
-	if trials[0].Spec.InstanceType != "gpu.h100.8x" {
-		t.Fatalf("instanceType = %q", trials[0].Spec.InstanceType)
+	if trials[0].Spec.InstanceTypeRef != "gpu.h100.8x" {
+		t.Fatalf("instanceTypeRef = %q", trials[0].Spec.InstanceTypeRef)
 	}
 	if trials[1].Spec.Env[0].Value != lrLow || trials[1].Spec.Env[1].Value != "64" {
 		t.Fatalf("trial[1] env = %+v", trials[1].Spec.Env)
@@ -137,5 +137,49 @@ func TestExpandMembersAndLongNames(t *testing.T) {
 	}
 	if trials[0].Spec.Workers != 2 || trials[1].Spec.Workers != 1 || trials[1].Spec.QueueName != "fast" {
 		t.Fatalf("unexpected merged member specs: %+v", trials)
+	}
+}
+
+func TestMergeTemplateCoversFlavorModelMountsAndFaultTolerance(t *testing.T) {
+	maxP := int32(12)
+	grp := &trainjobv1alpha1.TrainTaskGroup{
+		Name: "merge-extra",
+		Spec: trainjobv1alpha1.TrainTaskGroupSpec{
+			Template: trainjobv1alpha1.TrainTaskSpec{
+				Image:           testImage,
+				Command:         []string{"echo run"},
+				InstanceTypeRef: "gpu-5090-1x",
+				FaultTolerance:  trainjobv1alpha1.FaultTolerance{MaxRestarts: 5},
+			},
+			Members: []trainjobv1alpha1.TrainTaskGroupMember{
+				{
+					Name: "override",
+					Spec: trainjobv1alpha1.TrainTaskSpec{
+						InstanceTypeRef: "gpu-5090-8x",
+						ModelMounts:     []trainjobv1alpha1.ModelMountSpec{{ModelCache: "qwen-7b"}},
+						FaultTolerance: trainjobv1alpha1.FaultTolerance{
+							AutoRestart:    true,
+							MaxRestarts:    9,
+							MaxPreemptions: &maxP,
+						},
+					},
+				},
+			},
+		},
+	}
+	trials, err := ExpandGroup(grp)
+	if err != nil {
+		t.Fatalf("ExpandGroup: %v", err)
+	}
+	got := trials[0].Spec
+	if got.InstanceTypeRef != "gpu-5090-8x" {
+		t.Fatalf("instanceTypeRef = %q, want gpu-5090-8x", got.InstanceTypeRef)
+	}
+	if len(got.ModelMounts) != 1 || got.ModelMounts[0].ModelCache != "qwen-7b" {
+		t.Fatalf("modelMounts = %+v", got.ModelMounts)
+	}
+	if !got.FaultTolerance.AutoRestart || got.FaultTolerance.MaxRestarts != 9 ||
+		got.FaultTolerance.MaxPreemptions == nil || *got.FaultTolerance.MaxPreemptions != 12 {
+		t.Fatalf("faultTolerance = %+v", got.FaultTolerance)
 	}
 }

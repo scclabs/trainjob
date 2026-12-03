@@ -63,9 +63,9 @@ func TestBenchmarkSuiteLadderAndScalingEfficiency(t *testing.T) {
 		Namespace: testNamespace,
 		Labels:    map[string]string{"workspace.scclabs.dev/name": "ws-bench"},
 		Spec: trainjobv1alpha1.BenchmarkSuiteSpec{
-			Image:        suiteImage,
-			WorkerCounts: []int32{4, 1},
-			InstanceType: instanceType,
+			Image:           suiteImage,
+			WorkerCounts:    []int32{4, 1},
+			InstanceTypeRef: instanceType,
 		},
 	}
 
@@ -87,7 +87,7 @@ func TestBenchmarkSuiteLadderAndScalingEfficiency(t *testing.T) {
 		t.Fatalf("reconcile step 1 create: %v", err)
 	}
 	t1 := getTask(t, c, step1)
-	if t1.Spec.Workers != 1 || t1.Spec.InstanceType != instanceType {
+	if t1.Spec.Workers != 1 || t1.Spec.InstanceTypeRef != instanceType {
 		t.Fatalf("step 1 task unexpected: %+v", t1.Spec)
 	}
 	t1.Labels[render.TaskLabel] = step1

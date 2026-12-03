@@ -128,7 +128,11 @@ func (c *TaskCollector) Collect(ch chan<- prometheus.Metric) {
 		}
 		phaseCounts[phase]++
 		if phase == trainjobv1alpha1.PhaseRunning {
-			activeGPUs += float64(t.Spec.Workers * t.Spec.Resources.GPUsPerWorker)
+			gpusPerWorker := t.Spec.Resources.GPUsPerWorker
+			if t.Status.Resources != nil {
+				gpusPerWorker = t.Status.Resources.GPUsPerWorker
+			}
+			activeGPUs += float64(t.Spec.Workers * gpusPerWorker)
 		}
 		if !phase.IsTerminal() {
 			excludedNodes += float64(len(t.Status.ExcludedNodes))

@@ -37,6 +37,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	trainjobv1alpha1 "github.com/scclabs/trainjob/api/v1alpha1"
+	"github.com/scclabs/trainjob/internal/render"
 )
 
 //go:embed static
@@ -146,6 +147,15 @@ func writeTasks(w http.ResponseWriter, r *http.Request, c client.Reader) {
 				ready++
 			}
 		}
+		gpusPerWorker := t.Spec.Resources.GPUsPerWorker
+		if t.Status.Resources != nil {
+			gpusPerWorker = t.Status.Resources.GPUsPerWorker
+		}
+		gpuType := t.Spec.GPUType
+		if t.Status.GPUType != "" || t.Status.Resources != nil {
+			gpuType = t.Status.GPUType
+		}
+		queueName := render.QueueName(t, render.Options{})
 		v := taskView{
 			Name:              t.Name,
 			Namespace:         t.Namespace,
@@ -153,7 +163,7 @@ func writeTasks(w http.ResponseWriter, r *http.Request, c client.Reader) {
 			Reason:            t.Status.Reason,
 			Message:           t.Status.Message,
 			DesiredState:      string(t.Spec.DesiredState),
-			QueueName:         t.Spec.QueueName,
+			QueueName:         queueName,
 			RunID:             t.Spec.RunID,
 			Round:             t.Status.Round,
 			RestartCount:      t.Status.RestartCount,
@@ -162,8 +172,8 @@ func writeTasks(w http.ResponseWriter, r *http.Request, c client.Reader) {
 			MaxPreemptions:    t.Spec.EffectiveMaxPreemptions(),
 			Workers:           t.Spec.Workers,
 			ReadyWorkers:      ready,
-			GPUsPerWorker:     t.Spec.Resources.GPUsPerWorker,
-			GPUType:           t.Spec.GPUType,
+			GPUsPerWorker:     gpusPerWorker,
+			GPUType:           gpuType,
 			Image:             t.Spec.Image,
 			MeteredSeconds:    t.Status.MeteredSeconds,
 			MeteredGPUSeconds: t.Status.MeteredGPUSeconds,

@@ -59,9 +59,9 @@ func TestTrainTaskGroupExplicitMembers(t *testing.T) {
 		ObjectMeta: metaObj("members-grp"),
 		Spec: trainjobv1alpha1.TrainTaskGroupSpec{
 			Template: trainjobv1alpha1.TrainTaskSpec{
-				Image:        sweepImage,
-				Command:      []string{testTrainCommand},
-				InstanceType: testInstanceType,
+				Image:           sweepImage,
+				Command:         []string{testTrainCommand},
+				InstanceTypeRef: testInstanceType,
 			},
 			Members: []trainjobv1alpha1.TrainTaskGroupMember{
 				{Name: "baseline", Spec: trainjobv1alpha1.TrainTaskSpec{Command: []string{"python train.py --arch base"}}},
@@ -84,7 +84,7 @@ func TestTrainTaskGroupExplicitMembers(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing child for member baseline, have %v", byName)
 	}
-	if baseline.Spec.Image != sweepImage || baseline.Spec.InstanceType != testInstanceType {
+	if baseline.Spec.Image != sweepImage || baseline.Spec.InstanceTypeRef != testInstanceType {
 		t.Fatalf("baseline did not inherit template: %+v", baseline.Spec)
 	}
 	if baseline.Spec.Command[0] != "python train.py --arch base" {
@@ -289,9 +289,9 @@ func TestTrainTaskGroupPruneRemovedMembers(t *testing.T) {
 		ObjectMeta: metaObj("prune-members"),
 		Spec: trainjobv1alpha1.TrainTaskGroupSpec{
 			Template: trainjobv1alpha1.TrainTaskSpec{
-				Image:        sweepImage,
-				Command:      []string{testTrainCommand},
-				InstanceType: testInstanceType,
+				Image:           sweepImage,
+				Command:         []string{testTrainCommand},
+				InstanceTypeRef: testInstanceType,
 			},
 			Members: []trainjobv1alpha1.TrainTaskGroupMember{
 				{Name: "keep", Spec: keepSpec},

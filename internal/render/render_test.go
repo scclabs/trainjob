@@ -406,7 +406,7 @@ func TestWorkspaceLabelsAndInstanceTypePropagation(t *testing.T) {
 		"kueue.x-k8s.io/workload-priority-class": prioName,
 		"unrelated.example/ann":                  "skip",
 	}
-	tk.Spec.InstanceType = instType
+	tk.Spec.InstanceTypeRef = instType
 	tk.Spec.QueueName = "gpu-queue"
 
 	round := Round{RunID: 1, Round: 1}
@@ -434,5 +434,30 @@ func TestWorkspaceLabelsAndInstanceTypePropagation(t *testing.T) {
 	}
 	if tj.Annotations["kueue.x-k8s.io/workload-priority-class"] != prioName {
 		t.Fatalf("TrainJob annotations = %+v", tj.Annotations)
+	}
+}
+
+func TestQueueNameLabelTakesPrecedence(t *testing.T) {
+	const queueOndemand = "ondemand"
+	tk := task(1, 1)
+	tk.Labels = map[string]string{QueueNameLabel: queueOndemand}
+	if got := QueueName(tk, Options{DefaultQueueName: "default-q"}); got != queueOndemand {
+		t.Fatalf("QueueName with label = %q, want %s", got, queueOndemand)
+	}
+	tj := TrainJob(tk, Round{RunID: 1, Round: 1}, Options{})
+	if tj.Labels[QueueNameLabel] != queueOndemand || tj.Spec.Suspend == nil || !*tj.Spec.Suspend {
+		t.Fatalf("TrainJob = labels:%v suspend:%v, want queued on %s", tj.Labels, tj.Spec.Suspend, queueOndemand)
+	}
+
+	// Label wins over deprecated spec.queueName.
+	tk.Spec.QueueName = "legacy-q"
+	if got := QueueName(tk, Options{}); got != queueOndemand {
+		t.Fatalf("QueueName label vs spec = %q, want %s", got, queueOndemand)
+	}
+
+	// Explicit spec.queueName=none still opts out.
+	tk.Spec.QueueName = NoQueue
+	if got := QueueName(tk, Options{DefaultQueueName: "default-q"}); got != "" {
+		t.Fatalf("QueueName with none = %q, want empty", got)
 	}
 }

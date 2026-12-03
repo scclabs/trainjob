@@ -175,8 +175,8 @@ func mergeTemplate(tmpl, override *trainjobv1alpha1.TrainTaskSpec) trainjobv1alp
 	if ov.GPUType != "" {
 		out.GPUType = ov.GPUType
 	}
-	if ov.InstanceType != "" {
-		out.InstanceType = ov.InstanceType
+	if ov.InstanceTypeRef != "" {
+		out.InstanceTypeRef = ov.InstanceTypeRef
 	}
 	if ov.WorkingDir != "" {
 		out.WorkingDir = ov.WorkingDir
@@ -197,6 +197,9 @@ func mergeTemplate(tmpl, override *trainjobv1alpha1.TrainTaskSpec) trainjobv1alp
 	if len(ov.SharedStorage) > 0 {
 		out.SharedStorage = ov.SharedStorage
 	}
+	if len(ov.ModelMounts) > 0 {
+		out.ModelMounts = ov.ModelMounts
+	}
 	if ov.PublicData != nil {
 		out.PublicData = ov.PublicData
 	}
@@ -212,10 +215,30 @@ func mergeTemplate(tmpl, override *trainjobv1alpha1.TrainTaskSpec) trainjobv1alp
 	if ov.TTLSecondsAfterFinished != nil {
 		out.TTLSecondsAfterFinished = ov.TTLSecondsAfterFinished
 	}
+	mergeFaultTolerance(&out.FaultTolerance, &ov.FaultTolerance)
 	if ov.QueueName != "" {
 		out.QueueName = ov.QueueName
 	}
 	return *out
+}
+
+func mergeFaultTolerance(dst, src *trainjobv1alpha1.FaultTolerance) {
+	if src.AutoRestart {
+		dst.AutoRestart = true
+	}
+	if src.MaxRestarts > 0 {
+		dst.MaxRestarts = src.MaxRestarts
+	}
+	if src.MaxPreemptions != nil {
+		v := *src.MaxPreemptions
+		dst.MaxPreemptions = &v
+	}
+	if src.QueueTimeoutSeconds > 0 {
+		dst.QueueTimeoutSeconds = src.QueueTimeoutSeconds
+	}
+	if src.MaxRuntimeSeconds > 0 {
+		dst.MaxRuntimeSeconds = src.MaxRuntimeSeconds
+	}
 }
 
 func mergeEnvVars(base, overrides []corev1.EnvVar) []corev1.EnvVar {

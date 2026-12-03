@@ -34,9 +34,12 @@ import (
 )
 
 const (
-	testFlavorName = "h100-8x"
-	testGPUKey     = "nvidia.com/gpu"
-	testNameKey    = "name"
+	testFlavorName   = "h100-8x"
+	testFlavorMem512 = "512Gi"
+	testFlavorH100   = "h100"
+	testGPUKey       = "nvidia.com/gpu"
+	testNameKey      = "name"
+	testModeKey      = "mode"
 )
 
 // freshTask is a TrainTask that has not started a round yet.
@@ -46,26 +49,46 @@ func freshTask(name string, workers, gpus int32) *trainjobv1alpha1.TrainTask {
 	return tk
 }
 
-// flavor builds the cluster-scoped workspace InstanceType the tests reference.
-func flavor(name string) *unstructured.Unstructured {
+func flavorWithSpec(name string, spec map[string]any) *unstructured.Unstructured {
 	obj := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "workspace.scclabs.dev/v1alpha1",
 		"kind":       "InstanceType",
 		"metadata":   map[string]any{testNameKey: name},
-		"spec": map[string]any{
-			"cpu":          int64(64),
-			"memory":       "512Gi",
-			"gpu":          int64(8),
-			"gpuType":      "h100",
-			"rdma":         true,
-			"nodeSelector": map[string]any{"scclabs.dev/pool": "bare-metal"},
-			"toleration": map[string]any{
-				"key": testGPUKey, "operator": "Exists", "effect": "NoSchedule",
-			},
-		},
+		"spec":       spec,
 	}}
 	obj.SetGroupVersionKind(render.InstanceTypeGVK)
 	return obj
+}
+
+// flavor builds the cluster-scoped workspace InstanceType the tests reference,
+// matching workspace.scclabs.dev/v1alpha1 InstanceTypeSpec.
+func flavor(name string) *unstructured.Unstructured {
+	return flavorWithSpec(name, map[string]any{
+		"cpu":              "64",
+		"memory":           testFlavorMem512,
+		"gpu":              int64(8),
+		"gpuModel":         testFlavorH100,
+		"ephemeralStorage": "2Ti",
+		"rdma": map[string]any{
+			testModeKey: render.RDMAModeHostNetwork,
+			"resources": map[string]any{
+				"rdma/hca": "1",
+			},
+		},
+		"nodeSelector": map[string]any{"scclabs.dev/pool": "bare-metal"},
+		"tolerations": []any{
+			map[string]any{
+				"key": testGPUKey, "operator": "Exists", "effect": "NoSchedule",
+			},
+		},
+	})
+}
+
+func cpuFlavor(name string) *unstructured.Unstructured {
+	return flavorWithSpec(name, map[string]any{
+		"cpu":    "16",
+		"memory": "61Gi",
+	})
 }
 
 // The flavor seeds the rendered worker pod and is recorded in status, while the
@@ -90,7 +113,7 @@ func TestInstanceTypeRefSeedsWorkerShape(t *testing.T) {
 	if got := container.Resources.Requests.Cpu().String(); got != "64" {
 		t.Fatalf("cpu request = %q, want the flavor's 64", got)
 	}
-	if got := container.Resources.Requests.Memory().String(); got != "512Gi" {
+	if got := container.Resources.Requests.Memory().String(); got != testFlavorMem512 {
 		t.Fatalf("memory request = %q", got)
 	}
 	if gpu := container.Resources.Requests[corev1.ResourceName(testGPUKey)]; gpu.Value() != 8 {
@@ -99,7 +122,7 @@ func TestInstanceTypeRefSeedsWorkerShape(t *testing.T) {
 	if pod.NodeSelector["scclabs.dev/pool"] != "bare-metal" || pod.NodeSelector["topology.kubernetes.io/zone"] != "z1" {
 		t.Fatalf("nodeSelector = %v", pod.NodeSelector)
 	}
-	if pod.NodeSelector["nvidia.com/gpu.product"] != "h100" {
+	if pod.NodeSelector["nvidia.com/gpu.product"] != testFlavorH100 {
 		t.Fatalf("nodeSelector = %v, want the flavor gpuType", pod.NodeSelector)
 	}
 	if len(pod.Tolerations) == 0 || pod.Tolerations[0].Key != testGPUKey {
@@ -114,11 +137,44 @@ func TestInstanceTypeRefSeedsWorkerShape(t *testing.T) {
 	if got.Status.InstanceType != testFlavorName {
 		t.Fatalf("status.instanceType = %q", got.Status.InstanceType)
 	}
+	if got.Status.Resources == nil || got.Status.Resources.GPUsPerWorker != 8 ||
+		got.Status.Resources.CPU != "64" || got.Status.Resources.Memory != testFlavorMem512 {
+		t.Fatalf("status.resources = %+v, want resolved 64C/512Gi/8GPU", got.Status.Resources)
+	}
+	if got.Status.GPUType != testFlavorH100 {
+		t.Fatalf("status.gpuType = %q, want %s", got.Status.GPUType, testFlavorH100)
+	}
 	if got.Spec.Resources.CPU != "4" || got.Spec.Resources.GPUsPerWorker != 1 {
 		t.Fatalf("stored spec = %+v, want the user's bytes untouched", got.Spec.Resources)
 	}
 	if got.Status.Phase != trainjobv1alpha1.PhaseStarting && got.Status.Phase != trainjobv1alpha1.PhaseQueued {
 		t.Fatalf("phase = %q, want the task to start", got.Status.Phase)
+	}
+}
+
+func TestInstanceTypeRefCPUOnlyOverridesDefaultGPU(t *testing.T) {
+	tk := freshTask("cpu-flavored", 1, 1)
+	tk.Spec.InstanceTypeRef = "cpu-16c61g"
+	r, c := newReconciler(t, tk, cpuFlavor("cpu-16c61g"))
+
+	reconcileOnce(t, r, tk.Name)
+
+	var rt trainerv1alpha1.TrainingRuntime
+	if err := c.Get(context.Background(), types.NamespacedName{
+		Namespace: testNamespace, Name: render.Names(tk.Name, render.Round{RunID: 1, Round: 1}),
+	}, &rt); err != nil {
+		t.Fatalf("get training runtime: %v", err)
+	}
+	container := rt.Spec.Template.Spec.ReplicatedJobs[0].Template.Spec.Template.Spec.Containers[0]
+	if _, hasGPU := container.Resources.Requests[corev1.ResourceName(testGPUKey)]; hasGPU {
+		t.Fatalf("CPU-only flavor unexpectedly requested GPU: %+v", container.Resources.Requests)
+	}
+	if got := container.Resources.Requests.Cpu().String(); got != "16" {
+		t.Fatalf("cpu request = %q, want 16", got)
+	}
+	got := getTask(t, c, tk.Name)
+	if got.Status.Resources == nil || got.Status.Resources.GPUsPerWorker != 0 {
+		t.Fatalf("status.resources = %+v, want gpusPerWorker=0", got.Status.Resources)
 	}
 }
 

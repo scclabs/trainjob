@@ -49,7 +49,7 @@ func modelCache(name string, phase, claimName, subPath string) *unstructured.Uns
 	status := map[string]any{"phase": phase}
 	if claimName != "" {
 		status["mountSpec"] = map[string]any{
-			"mode": "ReadOnlyManyPVC", "claimName": claimName, "subPath": subPath,
+			testModeKey: "ReadOnlyManyPVC", "claimName": claimName, "subPath": subPath,
 		}
 	}
 	obj := &unstructured.Unstructured{Object: map[string]any{
