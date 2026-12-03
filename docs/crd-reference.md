@@ -57,8 +57,9 @@ API Group：`trainjob.scclabs.dev/v1alpha1`。三个 CRD 都是 Namespaced。
 
 | 字段 | 类型 | 默认 | 约束 | 说明 |
 | --- | --- | --- | --- | --- |
-| `autoRestart` | bool | true | | `false` 时两个预算都视为 0，第一次失败即终止 |
-| `maxRestarts` | int32 | 10 | 0–100 | 失败类重启预算（`ExitCode`、`StartupCheckFailed`、`NodeFailure`） |
+| `autoRestart` | bool | true | | `false` 时三个预算都视为 0，第一次失败即终止 |
+| `maxRestarts` | int32 | 10 | 0–100 | 失败类重启预算（`ExitCode`、`StartupCheckFailed`） |
+| `maxNodeFailures` | int32 | 20 | 0–1000 | 节点故障重排预算（`NodeFailure`），不消耗 `maxRestarts` |
 | `maxPreemptions` | int32 | 40 | 0–1000 | 抢占类重排预算（`Preempted`）。不在创建表单中暴露 |
 | `queueTimeoutSeconds` | int64 | 86400（24h） | ≥ 60 | 单次排队的最长等待时间 |
 | `maxRuntimeSeconds` | int64 | 604800（168h） | 60–2592000（720h） | 单次运行的最长**计量**时间。排队与停止时间不计入 |
@@ -122,6 +123,8 @@ modelMounts:
 | `startedRound` | 本任务当前拥有 TrainJob 的轮次（0 表示没有） |
 | `restartCount`、`maxRestarts` | 已用与上限（失败类） |
 | `preemptionCount`、`maxPreemptions` | 已用与上限（抢占类） |
+| `nodeFailureCount`、`maxNodeFailures` | 已用与上限（节点故障类） |
+| `lastFailureSummary` | 本次运行中最近一轮失败里最先失败的容器的退出输出（`FallbackToLogsOnError`，≤2KB）；`continue`/`rerun` 清空 |
 | `excludedNodes` | 当前运行内被排除的节点（最多 8 台） |
 | `queuedSince`、`startingSince` | 排队开始、启动开始（启动超时从此计时） |
 | `segments[]` | 计量段，每段含 `startedAt`、`endedAt`、`meteredSeconds`、`endReason`、`workers`、`gpusPerWorker` |

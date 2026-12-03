@@ -44,6 +44,14 @@ controller:
   defaultMasterPort: 29500
   # Seconds after CompletionTime to clean up finished round objects (-1 disables).
   defaultTTLSecondsAfterFinished: -1
+  # Comma-separated NodeConditions marking a node unhealthy, beyond NodeReady
+  # ("Type" = unhealthy when True; "Type=False|True|Unknown" for an explicit status),
+  # e.g. "GPUXidError,GPUHealthy=False". A match also ends a RUNNING round on that
+  # node, so list only confirmed hardware faults, not "suspected" states.
+  unhealthyNodeConditions: ""
+  # Comma-separated Node taint keys or key=value pairs marking a node unhealthy
+  # (same semantics: a match ends running rounds on the node).
+  unhealthyNodeTaints: ""
   extraArgs: []
 
 # Read-only dashboard served by the manager itself over plain HTTP.

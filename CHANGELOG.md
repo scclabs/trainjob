@@ -15,8 +15,15 @@
 - `modelMounts` 的路径与 `sharedStorage`、`publicData` 或其它 `modelMounts` 相等或互相嵌套时，无论 claim 是否相同，都以 `MountPathConflict` 挂起；落在 `/dev/shm` 下时以 `InvalidMountPath` 挂起（PR #62）。
 - TrainJob 的 `activeDeadlineSeconds` 到期后，任务以 `Failed/MaxRuntimeExceeded` 结束，不再消耗重启预算（PR #63）。
 
+### 变更
+
+- `NodeFailure` 不再消耗用户的 `maxRestarts`，改为消耗新增的 `faultTolerance.maxNodeFailures`（默认 20，耗尽后 `Interrupted/NodeFailuresExhausted`）。
+- 容器以非 0 退出时也会检查所在节点，节点异常则归类为 `NodeFailure` 并排除该节点，不再在坏节点上反复重启。
+
 ### 新增
 
+- 控制器参数 `--unhealthy-node-conditions` / `--unhealthy-node-taints`（Helm `controller.unhealthyNodeConditions` / `unhealthyNodeTaints`），可接入 NPD/DCGM 等写入的节点 Condition 或隔离污点。
+- worker 容器使用 `terminationMessagePolicy: FallbackToLogsOnError`，最先失败容器的退出输出写入 `status.lastFailureSummary` 并在看板展示。
 - 控制器的契约测试（envtest）覆盖 CRD 校验、默认值，以及渲染产物能否通过真实 Trainer CRD（3eb02c4，PR #49）。
 - 端到端验证脚本与 `make test-e2e`，覆盖六个验证场景（PR #50）。
 - 参考文档：架构、CRD 参考、Reason 与状态参考、排障手册、用户指南、安全与权限、设计决策、已知限制、运维手册（PR #53 至 #61）。

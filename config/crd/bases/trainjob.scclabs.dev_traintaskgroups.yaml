@@ -331,6 +331,15 @@ spec:
                                 AutoRestart restarts the task after process failures, startup check failures
                                 and node failures.
                               type: boolean
+                            maxNodeFailures:
+                              default: 20
+                              description: |-
+                                MaxNodeFailures is the infrastructure node-failure restart budget
+                                (default 20). Node failures do not consume the user restart budget.
+                              format: int32
+                              maximum: 1000
+                              minimum: 0
+                              type: integer
                             maxPreemptions:
                               default: 40
                               description: |-
@@ -920,6 +929,15 @@ spec:
                           AutoRestart restarts the task after process failures, startup check failures
                           and node failures.
                         type: boolean
+                      maxNodeFailures:
+                        default: 20
+                        description: |-
+                          MaxNodeFailures is the infrastructure node-failure restart budget
+                          (default 20). Node failures do not consume the user restart budget.
+                        format: int32
+                        maximum: 1000
+                        minimum: 0
+                        type: integer
                       maxPreemptions:
                         default: 40
                         description: |-

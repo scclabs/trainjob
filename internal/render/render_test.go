@@ -461,3 +461,13 @@ func TestQueueNameLabelTakesPrecedence(t *testing.T) {
 		t.Fatalf("QueueName with none = %q, want empty", got)
 	}
 }
+
+func TestWorkerContainerUsesFallbackToLogsOnError(t *testing.T) {
+	pod := WorkerPodSpec(task(1, 1), Round{RunID: 1, Round: 1}, Options{})
+	if len(pod.Containers) != 1 {
+		t.Fatalf("containers = %d, want 1", len(pod.Containers))
+	}
+	if got := pod.Containers[0].TerminationMessagePolicy; got != corev1.TerminationMessageFallbackToLogsOnError {
+		t.Fatalf("TerminationMessagePolicy = %q, want %q", got, corev1.TerminationMessageFallbackToLogsOnError)
+	}
+}

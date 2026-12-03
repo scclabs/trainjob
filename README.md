@@ -29,7 +29,8 @@ Operator 自己渲染每一轮的 `TrainingRuntime`（而不是复用它人写�
 | 排队超时（默认 24h） | `spec.faultTolerance.queueTimeoutSeconds` → `Interrupted/QueueTimeout`；operator 删除仍挂起的 `TrainJob` |
 | 自动重启（默认 10 次，0–100） | `restartCount` / `maxRestarts`，每轮新建 `TrainingRuntime`+`TrainJob`，RUN_ID 不变 |
 | 抢占重排（默认 40 次） | `preemptionCount`：operator 删掉当前轮 `TrainJob` 即计一次，不消耗用户重启预算 |
-| 节点故障隔离（≤8 台 FIFO） | `status.excludedNodes` → 下一轮 `nodeAffinity` 的 `hostname NotIn` |
+| 节点故障隔离（≤8 台 FIFO，默认 20 次） | `status.excludedNodes` → 下一轮 `nodeAffinity` 的 `hostname NotIn`；`nodeFailureCount` / `maxNodeFailures` 独立计数，不消耗用户重启预算；可用 `--unhealthy-node-conditions` / `--unhealthy-node-taints` 接入 NPD/DCGM 等健康信号 |
+| 失败输出摘要 | worker 使用 `FallbackToLogsOnError`，最先失败容器的退出输出（≤2KB）写入 `status.lastFailureSummary` |
 | 启动失败判定 | 镜像拉取/配置错误 + 准入后 15 分钟启动超时（排队时长不计入），均计入重启预算 |
 | 按段落计量 | `status.segments[]`：从所有 worker Running 到本轮结束，记录该段时长与节点/GPU 数，并汇总 `meteredSeconds` 与 `meteredGPUSeconds` |
 | 最长运行时长（60 秒–720h，默认 168h） | 按**计量时长**累计判定，超时 `Failed/MaxRuntimeExceeded` |
@@ -92,6 +93,8 @@ unsuspended 创建，由调度器排队，但没有配额与整任务准入。
 | `controller.rdmaResourceName` / `rdmaPerWorker` | `rdma/hca` / `1` | RDMA 扩展资源名与每 worker 数量 |
 | `controller.defaultMasterPort` | `29500` | 默认 `MASTER_PORT` |
 | `controller.defaultTTLSecondsAfterFinished` | `-1` | 完成后清理底层轮次资源的默认 TTL（秒）；负数禁用 |
+| `controller.unhealthyNodeConditions` | `""` | 额外判定节点故障的 NodeCondition，逗号分隔，`Type`（True 即故障）或 `Type=False` |
+| `controller.unhealthyNodeTaints` | `""` | 额外判定节点故障的污点，逗号分隔，`key` 或 `key=value` |
 | `webhook.enabled` | `true` | TrainTask 校验（默认 `failurePolicy: Ignore`，不会阻塞创建） |
 | `webhook.certManager.enabled` | `true` | 用 cert-manager 签发 Webhook 证书并注入 CA |
 | `ingress.enabled` | `true` | 创建看板 Ingress（还需 `ui.enabled` 与 ingress controller） |

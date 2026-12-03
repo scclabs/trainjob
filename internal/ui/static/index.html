@@ -256,11 +256,11 @@ function render(data) {
       </td>
       <td>
         <span class="phase p-${esc(phase)}"><span class="dot"></span>${esc(label)}${step}${reason}</span>
-        <div class="msg">${esc(t.message || "")}</div>
+        <div class="msg">${esc(t.message || "")}</div>${t.lastFailureSummary ? `<details class="sub"><summary>最近失败输出</summary><pre style="white-space:pre-wrap;max-height:12em;overflow:auto">${esc(t.lastFailureSummary)}</pre></details>` : ""}
       </td>
       <td class="num">${t.workers} 节点 × ${t.gpusPerWorker} GPU<div class="sub">就绪 ${t.readyWorkers}/${t.workers}${gpuSub}</div></td>
       <td class="num right">run ${t.runId}<div class="sub">第 ${t.round} 轮</div></td>
-      <td class="num right">${t.restartCount}/${t.maxRestarts}<div class="sub">抢占 ${t.preemptionCount}/${t.maxPreemptions}</div></td>
+      <td class="num right">${t.restartCount}/${t.maxRestarts}<div class="sub">抢占 ${t.preemptionCount}/${t.maxPreemptions} · 节点 ${t.nodeFailureCount}/${t.maxNodeFailures}</div></td>
       <td class="hide-sm"><div class="chips">${nodes}${excluded}</div></td>
       <td class="num right">${duration(t.meteredSeconds)}
         <div class="sub">${esc(meterSub)}</div>

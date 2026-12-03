@@ -116,6 +116,11 @@ type TrainTaskReconciler struct {
 	// spec.ttlSecondsAfterFinished is unset. Nil disables default TTL.
 	DefaultTTLSecondsAfterFinished *int32
 
+	// UnhealthyNodeConditions and UnhealthyNodeTaints extend node health checks
+	// beyond NodeReady (e.g. NPD/DCGM conditions and diagnostic quarantine taints).
+	UnhealthyNodeConditions []NodeConditionRule
+	UnhealthyNodeTaints     []NodeTaintRule
+
 	// Now is overridable for tests.
 	Now func() time.Time
 }
@@ -563,6 +568,7 @@ func (r *TrainTaskReconciler) observeRound(ctx context.Context, task *trainjobv1
 		// still Starting when the TrainJob turns terminal. Without this the
 		// status would requeue forever and never reach Succeeded or Failed.
 		if done, reason := trainJobOutcome(tj); done {
+			reason = r.enrichTerminalFailure(ctx, task, pods, now, reason)
 			r.openSegmentFromPods(task, pods, now)
 			return r.concludeRound(ctx, task, round, now, reason, delta)
 		}
@@ -571,6 +577,7 @@ func (r *TrainTaskReconciler) observeRound(ctx context.Context, task *trainjobv1
 
 	// Running: the TrainJob condition decides the round's outcome.
 	if done, reason := trainJobOutcome(tj); done {
+		reason = r.enrichTerminalFailure(ctx, task, pods, now, reason)
 		return r.concludeRound(ctx, task, round, now, reason, delta)
 	}
 	if failed := r.detectWorkerFailure(ctx, task, pods, now); failed != "" {
@@ -676,19 +683,24 @@ func (r *TrainTaskReconciler) finishRound(ctx context.Context, task *trainjobv1a
 		return r.maybeCleanupTTL(ctx, task, now), nil
 	}
 
-	// Classify: preemption spends the operator-side budget, everything else the
-	// user-facing restart budget.
-	if reason == trainjobv1alpha1.ReasonPreempted {
+	// Classify: preemption spends the preemption budget, node failure spends
+	// the node-failure budget, and everything else spends the user restart budget.
+	switch reason {
+	case trainjobv1alpha1.ReasonPreempted:
 		task.Status.PreemptionCount++
-	} else {
+	case trainjobv1alpha1.ReasonNodeFailure:
+		task.Status.NodeFailureCount++
+	default:
 		task.Status.RestartCount++
 	}
 	task.Status.Message = fmt.Sprintf("恢复中：第 %d 轮结束（%s）", round.Round, reason)
 
 	maxRestarts := task.Spec.EffectiveMaxRestarts()
 	maxPreemptions := task.Spec.EffectiveMaxPreemptions()
+	maxNodeFailures := task.Spec.EffectiveMaxNodeFailures()
 	task.Status.MaxRestarts = maxRestarts
 	task.Status.MaxPreemptions = maxPreemptions
+	task.Status.MaxNodeFailures = maxNodeFailures
 
 	var terminalReason string
 	res := ctrl.Result{}
@@ -696,6 +708,9 @@ func (r *TrainTaskReconciler) finishRound(ctx context.Context, task *trainjobv1a
 	case task.Status.PreemptionCount > maxPreemptions:
 		terminalReason = trainjobv1alpha1.ReasonPreemptionsExhausted
 		r.terminal(task, now, trainjobv1alpha1.PhaseInterrupted, terminalReason, "已中断：抢占重排次数已达上限", delta)
+	case task.Status.NodeFailureCount > maxNodeFailures:
+		terminalReason = trainjobv1alpha1.ReasonNodeFailuresExhausted
+		r.terminal(task, now, trainjobv1alpha1.PhaseInterrupted, terminalReason, "已中断：节点故障恢复次数已达上限", delta)
 	case task.Status.RestartCount > maxRestarts:
 		terminalReason = trainjobv1alpha1.ReasonRestartsExhausted
 		r.terminal(task, now, trainjobv1alpha1.PhaseFailed, terminalReason, "失败：自动重启次数已达上限", delta)
@@ -852,6 +867,8 @@ func (r *TrainTaskReconciler) beginRun(ctx context.Context, task *trainjobv1alph
 	task.Status.StartedRound = 0
 	task.Status.RestartCount = 0
 	task.Status.PreemptionCount = 0
+	task.Status.NodeFailureCount = 0
+	task.Status.LastFailureSummary = ""
 	task.Status.ExcludedNodes = nil
 	task.Status.MeteredSeconds = 0
 	task.Status.MeteredGPUSeconds = 0
@@ -1103,6 +1120,48 @@ func (r *TrainTaskReconciler) detectStartupFailure(task *trainjobv1alpha1.TrainT
 	return ""
 }
 
+// enrichTerminalFailure captures the container termination summary and checks
+// whether an infrastructure node failure caused a TrainJob-reported ExitCode.
+func (r *TrainTaskReconciler) enrichTerminalFailure(ctx context.Context, task *trainjobv1alpha1.TrainTask,
+	pods []corev1.Pod, now time.Time, reason string) string {
+	if reason != trainjobv1alpha1.ReasonExitCode {
+		return reason
+	}
+	if summary := extractFailureSummary(pods); summary != "" {
+		task.Status.LastFailureSummary = summary
+	}
+	if r.excludeUnhealthyPodNodes(ctx, task, pods, now) {
+		return trainjobv1alpha1.ReasonNodeFailure
+	}
+	return reason
+}
+
+// excludeUnhealthyPodNodes inspects the nodes hosting pods and excludes any
+// missing or unhealthy node. It returns true if at least one node was unhealthy.
+func (r *TrainTaskReconciler) excludeUnhealthyPodNodes(ctx context.Context, task *trainjobv1alpha1.TrainTask,
+	pods []corev1.Pod, now time.Time) bool {
+	foundUnhealthy := false
+	for i := range pods {
+		nodeName := pods[i].Spec.NodeName
+		if nodeName == "" {
+			continue
+		}
+		var node corev1.Node
+		if err := r.Get(ctx, types.NamespacedName{Name: nodeName}, &node); err != nil {
+			if apierrors.IsNotFound(err) {
+				r.excludeNode(task, nodeName)
+				foundUnhealthy = true
+			}
+			continue
+		}
+		if r.isNodeUnhealthy(&node, now) {
+			r.excludeNode(task, nodeName)
+			foundUnhealthy = true
+		}
+	}
+	return foundUnhealthy
+}
+
 // detectWorkerFailure returns a reason when the round failed for process exit
 // or infrastructure reasons before the TrainJob condition has settled.
 func (r *TrainTaskReconciler) detectWorkerFailure(ctx context.Context, task *trainjobv1alpha1.TrainTask,
@@ -1110,6 +1169,7 @@ func (r *TrainTaskReconciler) detectWorkerFailure(ctx context.Context, task *tra
 
 	// Check pod/container failure first so a sibling pod getting deleted by
 	// JobSet teardown is not misclassified as platform preemption.
+	var hasExitFailure bool
 	for i := range pods {
 		p := &pods[i]
 		if p.Status.Phase == corev1.PodFailed {
@@ -1122,42 +1182,34 @@ func (r *TrainTaskReconciler) detectWorkerFailure(ctx context.Context, task *tra
 				}
 				return trainjobv1alpha1.ReasonNodeFailure
 			}
-			return trainjobv1alpha1.ReasonExitCode
+			hasExitFailure = true
 		}
 		for _, cs := range p.Status.ContainerStatuses {
 			if cs.State.Terminated != nil && cs.State.Terminated.ExitCode != 0 {
-				return trainjobv1alpha1.ReasonExitCode
+				hasExitFailure = true
 			}
 		}
 	}
 
-	var terminatingPod bool
-	for i := range pods {
-		p := &pods[i]
-		if p.DeletionTimestamp != nil {
-			terminatingPod = true
+	if hasExitFailure {
+		if summary := extractFailureSummary(pods); summary != "" {
+			task.Status.LastFailureSummary = summary
 		}
-		if p.Spec.NodeName == "" {
-			continue
-		}
-		var node corev1.Node
-		if err := r.Get(ctx, types.NamespacedName{Name: p.Spec.NodeName}, &node); err != nil {
-			if apierrors.IsNotFound(err) {
-				r.excludeNode(task, p.Spec.NodeName)
-				return trainjobv1alpha1.ReasonNodeFailure
-			}
-			continue
-		}
-		if nodeUnhealthy(&node, now) {
-			r.excludeNode(task, p.Spec.NodeName)
-			return trainjobv1alpha1.ReasonNodeFailure
-		}
+	}
+
+	if r.excludeUnhealthyPodNodes(ctx, task, pods, now) {
+		return trainjobv1alpha1.ReasonNodeFailure
+	}
+	if hasExitFailure {
+		return trainjobv1alpha1.ReasonExitCode
 	}
 
 	// A vanished/terminating pod on healthy nodes with no failed container means
 	// external eviction or preemption.
-	if terminatingPod {
-		return trainjobv1alpha1.ReasonPreempted
+	for i := range pods {
+		if pods[i].DeletionTimestamp != nil {
+			return trainjobv1alpha1.ReasonPreempted
+		}
 	}
 	return ""
 }
@@ -1360,6 +1412,8 @@ func (r *TrainTaskReconciler) resumeStopped(task *trainjobv1alpha1.TrainTask) {
 func (r *TrainTaskReconciler) resetForContinue(task *trainjobv1alpha1.TrainTask, condReason, condMsg string) {
 	task.Status.RestartCount = 0
 	task.Status.PreemptionCount = 0
+	task.Status.NodeFailureCount = 0
+	task.Status.LastFailureSummary = ""
 	task.Status.ExcludedNodes = nil
 	task.Status.Round = max(task.Status.Round, 0) + 1
 	task.Status.StartedRound = 0

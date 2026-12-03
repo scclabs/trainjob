@@ -89,6 +89,8 @@ func main() {
 	var rdmaPerWorker int
 	var defaultMasterPort int
 	var defaultTTLSeconds int
+	var unhealthyNodeConditions string
+	var unhealthyNodeTaints string
 	var enableWebhook bool
 	var uiBindAddress string
 	var tlsOpts []func(*tls.Config)
@@ -131,6 +133,10 @@ func main() {
 		"Default rendezvous port injected as MASTER_PORT when spec.masterPort is unset.")
 	flag.IntVar(&defaultTTLSeconds, "default-ttl-seconds-after-finished", -1,
 		"Default seconds after completion before finished round resources are cleaned up; negative disables.")
+	flag.StringVar(&unhealthyNodeConditions, "unhealthy-node-conditions", "",
+		"Comma-separated NodeConditions marking a node unhealthy (e.g. 'GPUXidError,GPUHealthy=False').")
+	flag.StringVar(&unhealthyNodeTaints, "unhealthy-node-taints", "",
+		"Comma-separated Node taint keys or key=value pairs marking a node unhealthy (e.g. 'scclabs.dev/gpu-unhealthy').")
 	flag.BoolVar(&enableWebhook, "enable-webhook", true,
 		"Serve TrainTask admission validation. Disable when the cluster cannot reach the webhook.")
 	opts := zap.Options{
@@ -245,6 +251,16 @@ func main() {
 		defaultTTLPtr = &v
 	}
 
+	unhealthyConditionRules, err := controller.ParseNodeConditionRules(splitList(unhealthyNodeConditions))
+	if err != nil {
+		setupLog.Error(err, "Invalid flag", "flag", "unhealthy-node-conditions")
+		os.Exit(1)
+	}
+	unhealthyTaintRules, err := controller.ParseNodeTaintRules(splitList(unhealthyNodeTaints))
+	if err != nil {
+		setupLog.Error(err, "Invalid flag", "flag", "unhealthy-node-taints")
+		os.Exit(1)
+	}
 	if err := (&controller.TrainTaskReconciler{
 		Client:                         mgr.GetClient(),
 		Scheme:                         mgr.GetScheme(),
@@ -257,6 +273,8 @@ func main() {
 		DefaultMasterPort:              int32(defaultMasterPort),
 		DefaultQueueName:               defaultQueueName,
 		DefaultTTLSecondsAfterFinished: defaultTTLPtr,
+		UnhealthyNodeConditions:        unhealthyConditionRules,
+		UnhealthyNodeTaints:            unhealthyTaintRules,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "traintask")
 		os.Exit(1)

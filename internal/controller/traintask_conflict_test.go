@@ -197,7 +197,7 @@ func TestFailedRoundStatusConflictDoesNotSettleTwice(t *testing.T) {
 	c := fake.NewClientBuilder().
 		WithScheme(s).
 		WithStatusSubresource(&trainjobv1alpha1.TrainTask{}).
-		WithObjects(tk, pod, tj).
+		WithObjects(tk, pod, tj, gpuNode("gn-a", 8)).
 		WithInterceptorFuncs(interceptor.Funcs{
 			SubResourceUpdate: func(ctx context.Context, cl client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
 				if _, ok := obj.(*trainjobv1alpha1.TrainTask); ok && !conflicted {
@@ -274,7 +274,7 @@ func TestFailedRoundStatusConflictDoesNotSettleTwice(t *testing.T) {
 func TestTerminalMetricsAreCountedOnceAcrossConflictRetry(t *testing.T) {
 	// MaxRestarts defaults to 3, so one more failed round exhausts the budget.
 	tk, tj, pod := crashedWorkerTask("terminal-metrics", 3)
-	c := conflictClient(t, tk, pod, tj)
+	c := conflictClient(t, tk, pod, tj, gpuNode("gn-a", 8))
 	r := reconcilerFor(t, c)
 
 	roundBefore := roundTerminations(trainjobv1alpha1.ReasonExitCode)
@@ -342,7 +342,7 @@ func TestStopMetricsAreCountedOnceAcrossConflictRetry(t *testing.T) {
 // round that already settled must not be counted again by a later reconcile.
 func TestRoundMetricsCountASettledRoundOnce(t *testing.T) {
 	tk, tj, pod := crashedWorkerTask("settled-metrics", 0)
-	r, c := newReconciler(t, tk, pod, tj)
+	r, c := newReconciler(t, tk, pod, tj, gpuNode("gn-a", 8))
 
 	roundBefore := roundTerminations(trainjobv1alpha1.ReasonExitCode)
 	terminalBefore := taskTerminal(trainjobv1alpha1.PhaseFailed, trainjobv1alpha1.ReasonRestartsExhausted)
@@ -373,7 +373,7 @@ func TestSuccessMetricsCountOnce(t *testing.T) {
 	tj.Status.Conditions = []metav1.Condition{{
 		Type: trainerv1alpha1.TrainJobComplete, Status: metav1.ConditionTrue, Reason: "Succeeded",
 	}}
-	r, c := newReconciler(t, tk, pod, tj)
+	r, c := newReconciler(t, tk, pod, tj, gpuNode("gn-a", 8))
 
 	roundBefore := roundTerminations(trainjobv1alpha1.ReasonSucceeded)
 	terminalBefore := taskTerminal(trainjobv1alpha1.PhaseSucceeded, trainjobv1alpha1.ReasonSucceeded)

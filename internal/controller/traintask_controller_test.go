@@ -397,7 +397,7 @@ func TestNodeFailureExcludesNode(t *testing.T) {
 	tj := &trainerv1alpha1.TrainJob{
 		Name: render.Names(tk.Name, render.Round{RunID: 1, Round: 2}), Namespace: tk.Namespace,
 	}
-	r, c := newReconciler(t, tk, pod, tj)
+	r, c := newReconciler(t, tk, pod, tj, gpuNode("gn-a", 8))
 
 	reconcileOnce(t, r, tk.Name)
 
@@ -405,8 +405,8 @@ func TestNodeFailureExcludesNode(t *testing.T) {
 	if len(got.Status.ExcludedNodes) != 1 || got.Status.ExcludedNodes[0] != "gn-gone" {
 		t.Fatalf("excludedNodes = %v, want [gn-gone]", got.Status.ExcludedNodes)
 	}
-	if got.Status.RestartCount != 1 {
-		t.Fatalf("restartCount = %d, want 1", got.Status.RestartCount)
+	if got.Status.NodeFailureCount != 1 || got.Status.RestartCount != 0 {
+		t.Fatalf("nodeFailureCount=%d restartCount=%d, want 1/0", got.Status.NodeFailureCount, got.Status.RestartCount)
 	}
 	if got.Status.Phase != trainjobv1alpha1.PhaseRecovering {
 		t.Fatalf("phase = %q, want Recovering", got.Status.Phase)
@@ -639,7 +639,7 @@ func TestPodFailedWithDeletionTimestampIsNotPreempted(t *testing.T) {
 	tj := &trainerv1alpha1.TrainJob{
 		Name: render.Names(tk.Name, render.Round{RunID: 1, Round: 2}), Namespace: tk.Namespace,
 	}
-	r, c := newReconciler(t, tk, pod, tj)
+	r, c := newReconciler(t, tk, pod, tj, gpuNode("gn-a", 8))
 
 	reconcileOnce(t, r, tk.Name)
 
