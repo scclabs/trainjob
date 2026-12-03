@@ -123,12 +123,13 @@ Queued ──准入──▶ Starting ──全部 Running──▶ Running     
 
 | 预算 | 字段 | 默认 | 消耗方式 |
 | --- | --- | --- | --- |
-| 重启预算 | `faultTolerance.maxRestarts` / `status.restartCount` | 10（CRD 允许 0–100） | 所有非抢占的失败：`ExitCode`、`StartupCheckFailed`、`NodeFailure` |
+| 重启预算 | `faultTolerance.maxRestarts` / `status.restartCount` | 10（CRD 允许 0–100） | 应用与启动失败：`ExitCode`、`StartupCheckFailed` |
+| 节点故障预算 | `faultTolerance.maxNodeFailures` / `status.nodeFailureCount` | 20（CRD 允许 0–1000） | `NodeFailure` |
 | 抢占预算 | `faultTolerance.maxPreemptions` / `status.preemptionCount` | 40（CRD 允许 0–1000） | `Preempted` |
 
-计数规则在 `finishRound`：先 `+1`，再与上限比较。`restartCount > maxRestarts` 时进入 `Failed/RestartsExhausted`；`preemptionCount > maxPreemptions` 时进入 `Interrupted/PreemptionsExhausted`。因此预算为 N 时，允许 N 次重试，第 N+1 次失败即终止。验收场景 `03-budget.yaml`（`maxRestarts=2`）得到 3 轮、`restartCount=3`，与此一致。
+计数规则在 `finishRound`：先 `+1`，再与上限比较。`restartCount > maxRestarts` 时进入 `Failed/RestartsExhausted`；`preemptionCount > maxPreemptions` 时进入 `Interrupted/PreemptionsExhausted`；`nodeFailureCount > maxNodeFailures` 时进入 `Interrupted/NodeFailuresExhausted`。因此预算为 N 时，允许 N 次重试，第 N+1 次失败即终止。验收场景 `03-budget.yaml`（`maxRestarts=2`）得到 3 轮、`restartCount=3`，与此一致。
 
-`autoRestart=false` 时两个预算的有效值都是 0，第一次失败即终止（`EffectiveMaxRestarts` / `EffectiveMaxPreemptions`）。
+`autoRestart=false` 时三个预算的有效值都是 0，第一次失败即终止（`EffectiveMaxRestarts` / `EffectiveMaxPreemptions` / `EffectiveMaxNodeFailures`）。
 
 ### 6.2 重启退避
 

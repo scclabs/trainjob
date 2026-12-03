@@ -128,13 +128,16 @@ kubectl -n NS annotate traintask NAME trainjob.scclabs.dev/action=rerun=$(date +
 
 **现象**：`status.excludedNodes` 中出现节点，`describe` 中有 `NodeExcluded` 事件。
 
-**原因**：节点不存在、NotReady，或节点 `Unknown` 超过 1 分钟，且 Pod 在该节点上失败。
+**原因**：节点不存在、NotReady、节点 `Unknown` 超过 1 分钟，或节点命中控制器参数 `--unhealthy-node-conditions` / `--unhealthy-node-taints`（Helm `controller.unhealthyNodeConditions` / `unhealthyNodeTaints`，如 NPD/DCGM 写入的 `GPUHealthy=False`）。容器以非 0 退出时也会先检查所在节点，节点异常则归类为 `NodeFailure` 而不是 `ExitCode`。
+
+注意：运行中的轮次只要有节点命中上述规则，就会被立即结束并重排。规则只应配置已确认的硬件故障，不要配置「疑似」类状态。
 
 **行为**：
 
 - 下一轮的 `nodeAffinity` 会排除这些节点。
 - 排除列表上限 8 台，超出时淘汰最早加入的一台。
 - 排除只在当前运行内有效。`continue` 与 `rerun` 都会清空。
+- 节点故障消耗 `maxNodeFailures`（默认 20），不消耗用户的 `maxRestarts`；耗尽后进入 `Interrupted/NodeFailuresExhausted`。
 
 **需要核实**：节点是否真的故障。若节点已恢复，`continue` 即可清除排除。
 

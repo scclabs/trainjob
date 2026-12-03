@@ -112,6 +112,9 @@ type taskView struct {
 	MaxRestarts       int32    `json:"maxRestarts"`
 	PreemptionCount   int32    `json:"preemptionCount"`
 	MaxPreemptions    int32    `json:"maxPreemptions"`
+	NodeFailureCount  int32    `json:"nodeFailureCount"`
+	MaxNodeFailures   int32    `json:"maxNodeFailures"`
+	LastFailure       string   `json:"lastFailureSummary,omitempty"`
 	Workers           int32    `json:"workers"`
 	ReadyWorkers      int      `json:"readyWorkers"`
 	GPUsPerWorker     int32    `json:"gpusPerWorker"`
@@ -170,6 +173,9 @@ func writeTasks(w http.ResponseWriter, r *http.Request, c client.Reader) {
 			MaxRestarts:       t.Spec.EffectiveMaxRestarts(),
 			PreemptionCount:   t.Status.PreemptionCount,
 			MaxPreemptions:    t.Spec.EffectiveMaxPreemptions(),
+			NodeFailureCount:  t.Status.NodeFailureCount,
+			MaxNodeFailures:   t.Spec.EffectiveMaxNodeFailures(),
+			LastFailure:       t.Status.LastFailureSummary,
 			Workers:           t.Spec.Workers,
 			ReadyWorkers:      ready,
 			GPUsPerWorker:     gpusPerWorker,

@@ -412,13 +412,14 @@ func WorkerPodSpec(task *trainjobv1alpha1.TrainTask, r Round, opts Options) core
 	}
 
 	container := corev1.Container{
-		Name:         NodeContainerName,
-		Image:        spec.Image,
-		Command:      command,
-		Env:          env,
-		EnvFrom:      spec.EnvFrom,
-		Resources:    corev1.ResourceRequirements{Limits: limits, Requests: requests},
-		VolumeMounts: mounts,
+		Name:                     NodeContainerName,
+		Image:                    spec.Image,
+		Command:                  command,
+		Env:                      env,
+		EnvFrom:                  spec.EnvFrom,
+		Resources:                corev1.ResourceRequirements{Limits: limits, Requests: requests},
+		VolumeMounts:             mounts,
+		TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
 	}
 	if spec.WorkingDir != "" {
 		container.WorkingDir = spec.WorkingDir

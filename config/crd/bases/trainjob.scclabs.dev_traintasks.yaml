@@ -30,6 +30,10 @@ spec:
     - jsonPath: .status.preemptionCount
       name: Preemptions
       type: string
+    - jsonPath: .status.nodeFailureCount
+      name: NodeFailures
+      priority: 1
+      type: string
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
@@ -305,6 +309,15 @@ spec:
                       AutoRestart restarts the task after process failures, startup check failures
                       and node failures.
                     type: boolean
+                  maxNodeFailures:
+                    default: 20
+                    description: |-
+                      MaxNodeFailures is the infrastructure node-failure restart budget
+                      (default 20). Node failures do not consume the user restart budget.
+                    format: int32
+                    maximum: 1000
+                    minimum: 0
+                    type: integer
                   maxPreemptions:
                     default: 40
                     description: |-
@@ -682,12 +695,20 @@ spec:
                   InstanceType is the Workspace InstanceType flavor resolved from
                   spec.instanceTypeRef for the current round.
                 type: string
+              lastFailureSummary:
+                description: |-
+                  LastFailureSummary captures the termination message (populated via
+                  FallbackToLogsOnError) from the most recent failed worker container.
+                type: string
+              maxNodeFailures:
+                format: int32
+                type: integer
               maxPreemptions:
                 format: int32
                 type: integer
               maxRestarts:
-                description: MaxRestarts and MaxPreemptions mirror the effective budgets
-                  for display.
+                description: MaxRestarts, MaxPreemptions and MaxNodeFailures mirror
+                  the effective budgets for display.
                 format: int32
                 type: integer
               message:
@@ -731,6 +752,11 @@ spec:
                   may create its next round.
                 format: date-time
                 type: string
+              nodeFailureCount:
+                description: NodeFailureCount is the node-failure restart budget already
+                  consumed.
+                format: int32
+                type: integer
               observedGeneration:
                 description: ObservedGeneration is the last spec generation reconciled.
                 format: int64

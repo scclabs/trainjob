@@ -70,12 +70,12 @@
 
 ## D4 重启预算与抢占预算分账
 
-**决定**：失败类重启（`ExitCode`、`StartupCheckFailed`、`NodeFailure`）消耗 `maxRestarts`。抢占类结束（`Preempted`）消耗 `maxPreemptions`。两者互不影响。
+**决定**：应用类失败（`ExitCode`、`StartupCheckFailed`）消耗 `maxRestarts`。节点故障（`NodeFailure`）消耗 `maxNodeFailures`。抢占类结束（`Preempted`）消耗 `maxPreemptions`。三者互不影响。
 
-**代码体现**：`finishRound` 先对相应计数加一，再与上限比较（见 [架构说明 §6.1](architecture.md#61-预算分账)）。默认值分别是 10 与 40。
+**代码体现**：`finishRound` 先对相应计数加一，再与上限比较（见 [架构说明 §6.1](architecture.md#61-预算分账)）。默认值分别是 10、20 与 40。
 
 **取舍**：
-- 收益：用户自己的代码错误与平台抢占被区分开。抢占不是用户的过错，不应该耗尽用户的重启次数。
+- 收益：用户自己的代码错误与平台抢占、硬件故障被区分开。抢占与坏节点不是用户的过错，不应该耗尽用户的重启次数。节点故障仍有独立上限，避免集群大面积故障时无限重排。
 - 代价：需要判断"抢占"与"排队挂起"的区别。Kueue 的初始挂起是 `Queued`，不是抢占。这一区分在 `AGENTS.md` 中被列为必须遵守的规则。
 
 **理由**：仓库中的文档说明了分账的规则，但没有解释默认值为什么是 10 与 40。默认值的理由未记录。

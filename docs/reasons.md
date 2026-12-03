@@ -47,10 +47,11 @@
 | `Succeeded` | TrainJob 的 `Complete` 条件为 True | 无 | `Succeeded` |
 | `ExitCode` | 某 Pod 失败且不属于下列特殊情况；或容器退出码非 0；或 TrainJob 的 `Failed` 条件（非 deadline） | 重启 | `Recovering`，预算耗尽则 `Failed/RestartsExhausted` |
 | `StartupCheckFailed` | `ImagePullBackOff`、`ErrImagePull`、`InvalidImageName`、`CreateContainerConfigError`；或从准入起超过 15 分钟仍未全部 Running | 重启 | 同上 |
-| `NodeFailure` | Pod 失败原因为 `NodeAffinity`、`Shutdown`、`NodeShutdown`；节点已删除；节点 NotReady；节点 `Unknown` 超过 1 分钟。会把节点加入 `excludedNodes` | 重启 | 同上 |
+| `NodeFailure` | Pod 失败原因为 `NodeAffinity`、`Shutdown`、`NodeShutdown`；节点已删除；节点 NotReady；节点 `Unknown` 超过 1 分钟；或节点命中 `--unhealthy-node-conditions` / `--unhealthy-node-taints`。即使容器先以非 0 退出也会检查节点健康并归类为此原因。会把节点加入 `excludedNodes` | 节点故障 | `Recovering`，预算耗尽则 `Interrupted/NodeFailuresExhausted` |
 | `Preempted` | Pod 的原因为 `Evicted`；本轮 TrainJob 被平台删除（控制器记得它存在过）；Kueue 把已准入的 TrainJob 重新挂起；Pod 在健康节点上被删除且无容器失败 | 抢占 | `Recovering`，预算耗尽则 `Interrupted/PreemptionsExhausted` |
 | `RestartsExhausted` | 重启计数超过 `maxRestarts` | 无 | `Failed`（终态） |
 | `PreemptionsExhausted` | 抢占计数超过 `maxPreemptions` | 无 | `Interrupted`（终态） |
+| `NodeFailuresExhausted` | 节点故障计数超过 `maxNodeFailures` | 无 | `Interrupted`（终态） |
 | `MaxRuntimeExceeded` | 计量时长达到 `maxRuntimeSeconds`（直接终止，不经过重启） | 无 | `Failed`（终态） |
 | `QueueTimeout` | 单次排队超过 `queueTimeoutSeconds`（删除本轮对象） | 无 | `Interrupted`（终态） |
 | `UserStopped` | `desiredState=Stopped`、`suspend=true` 或注解 `stop` | 无 | `Stopped`（终态） |

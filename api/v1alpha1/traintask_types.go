@@ -57,16 +57,17 @@ const (
 
 // End reasons recorded on a run segment and in status.message.
 const (
-	ReasonSucceeded            = "Succeeded"
-	ReasonExitCode             = "ExitCode"
-	ReasonPreempted            = "Preempted"
-	ReasonNodeFailure          = "NodeFailure"
-	ReasonStartupCheckFailed   = "StartupCheckFailed"
-	ReasonMaxRuntimeExceeded   = "MaxRuntimeExceeded"
-	ReasonRestartsExhausted    = "RestartsExhausted"
-	ReasonPreemptionsExhausted = "PreemptionsExhausted"
-	ReasonQueueTimeout         = "QueueTimeout"
-	ReasonUserStopped          = "UserStopped"
+	ReasonSucceeded             = "Succeeded"
+	ReasonExitCode              = "ExitCode"
+	ReasonPreempted             = "Preempted"
+	ReasonNodeFailure           = "NodeFailure"
+	ReasonStartupCheckFailed    = "StartupCheckFailed"
+	ReasonMaxRuntimeExceeded    = "MaxRuntimeExceeded"
+	ReasonRestartsExhausted     = "RestartsExhausted"
+	ReasonPreemptionsExhausted  = "PreemptionsExhausted"
+	ReasonNodeFailuresExhausted = "NodeFailuresExhausted"
+	ReasonQueueTimeout          = "QueueTimeout"
+	ReasonUserStopped           = "UserStopped"
 )
 
 // Starting steps shown next to the Starting phase.
@@ -157,6 +158,14 @@ type FaultTolerance struct {
 	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:validation:Maximum=1000
 	MaxPreemptions *int32 `json:"maxPreemptions,omitempty"`
+
+	// MaxNodeFailures is the infrastructure node-failure restart budget
+	// (default 20). Node failures do not consume the user restart budget.
+	// +optional
+	// +kubebuilder:default=20
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=1000
+	MaxNodeFailures *int32 `json:"maxNodeFailures,omitempty"`
 
 	// QueueTimeoutSeconds bounds a single wait in the queue (default 24h).
 	// +kubebuilder:default=86400
@@ -367,9 +376,17 @@ type TrainTaskStatus struct {
 	// PreemptionCount is the preemption re-queue budget already consumed.
 	PreemptionCount int32 `json:"preemptionCount,omitempty"`
 
-	// MaxRestarts and MaxPreemptions mirror the effective budgets for display.
-	MaxRestarts    int32 `json:"maxRestarts,omitempty"`
-	MaxPreemptions int32 `json:"maxPreemptions,omitempty"`
+	// NodeFailureCount is the node-failure restart budget already consumed.
+	NodeFailureCount int32 `json:"nodeFailureCount,omitempty"`
+
+	// MaxRestarts, MaxPreemptions and MaxNodeFailures mirror the effective budgets for display.
+	MaxRestarts     int32 `json:"maxRestarts,omitempty"`
+	MaxPreemptions  int32 `json:"maxPreemptions,omitempty"`
+	MaxNodeFailures int32 `json:"maxNodeFailures,omitempty"`
+
+	// LastFailureSummary captures the termination message (populated via
+	// FallbackToLogsOnError) from the most recent failed worker container.
+	LastFailureSummary string `json:"lastFailureSummary,omitempty"`
 
 	// ExcludedNodes lists nodes excluded for the rest of this run.
 	ExcludedNodes []string `json:"excludedNodes,omitempty"`
@@ -450,6 +467,7 @@ type TrainTaskStatus struct {
 // +kubebuilder:printcolumn:name="GPU/Worker",type=integer,JSONPath=`.status.resources.gpusPerWorker`
 // +kubebuilder:printcolumn:name="Restarts",type=string,JSONPath=`.status.restartCount`
 // +kubebuilder:printcolumn:name="Preemptions",type=string,JSONPath=`.status.preemptionCount`
+// +kubebuilder:printcolumn:name="NodeFailures",type=string,JSONPath=`.status.nodeFailureCount`,priority=1
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
 // TrainTask is the Schema for the traintasks API.
@@ -505,6 +523,17 @@ func (s *TrainTaskSpec) EffectiveMaxPreemptions() int32 {
 		return 40
 	}
 	return *s.FaultTolerance.MaxPreemptions
+}
+
+// EffectiveMaxNodeFailures returns the node-failure budget, honouring AutoRestart.
+func (s *TrainTaskSpec) EffectiveMaxNodeFailures() int32 {
+	if !s.FaultTolerance.AutoRestart {
+		return 0
+	}
+	if s.FaultTolerance.MaxNodeFailures == nil {
+		return 20
+	}
+	return *s.FaultTolerance.MaxNodeFailures
 }
 
 // WantsRunning reports whether the task should currently hold resources.
