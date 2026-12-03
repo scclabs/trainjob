@@ -492,10 +492,15 @@ func buildStepTrainTask(
 			Resources:               suite.Spec.Resources,
 			GPUType:                 suite.Spec.GPUType,
 			InstanceTypeRef:         suite.Spec.InstanceTypeRef,
+			ImagePullSecrets:        slices.Clone(suite.Spec.ImagePullSecrets),
+			NodeSelector:            maps.Clone(suite.Spec.NodeSelector),
+			Tolerations:             slices.Clone(suite.Spec.Tolerations),
 			RDMA:                    suite.Spec.RDMA,
 			QueueName:               suite.Spec.QueueName,
 			SharedStorage:           slices.Clone(suite.Spec.SharedStorage),
+			ModelMounts:             slices.Clone(suite.Spec.ModelMounts),
 			Env:                     slices.Clone(suite.Spec.Env),
+			EnvFrom:                 slices.Clone(suite.Spec.EnvFrom),
 			TTLSecondsAfterFinished: new(int32(300)),
 		},
 	}
@@ -526,15 +531,8 @@ func equalSuiteStatus(a, b *trainjobv1alpha1.BenchmarkSuiteStatus) bool {
 		a.CurrentWorkers == b.CurrentWorkers &&
 		a.ObservedGeneration == b.ObservedGeneration &&
 		equality.Semantic.DeepEqual(a.Results, b.Results) &&
-		equalConditions(a.Conditions, b.Conditions) &&
-		maps.Equal(map[bool]string{true: fmtBest(a.BestMetric)}, map[bool]string{true: fmtBest(b.BestMetric)})
-}
-
-func fmtBest(r *trainjobv1alpha1.BenchmarkScaleResult) string {
-	if r == nil || r.Metric == nil {
-		return ""
-	}
-	return r.TaskName + ":" + r.Metric.Value
+		equality.Semantic.DeepEqual(a.BestMetric, b.BestMetric) &&
+		equalConditions(a.Conditions, b.Conditions)
 }
 
 // SetupWithManager registers the BenchmarkSuite controller.

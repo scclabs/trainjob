@@ -250,6 +250,7 @@ spec:
                   required:
                   - name
                   type: object
+                maxItems: 256
                 type: array
               envFrom:
                 description: EnvFrom populates environment variables from ConfigMaps
@@ -298,6 +299,7 @@ spec:
                       type: object
                       x-kubernetes-map-type: atomic
                   type: object
+                maxItems: 64
                 type: array
               faultTolerance:
                 default: {}
@@ -603,6 +605,33 @@ spec:
             - command
             - image
             type: object
+            x-kubernetes-validations:
+            - message: spec.runID cannot decrease
+              rule: self.runID >= oldSelf.runID
+            - message: image, workers, and resources can only change with a re-run
+                (increment spec.runID)
+              rule: self.runID != oldSelf.runID || (self.image == oldSelf.image &&
+                self.workers == oldSelf.workers && self.resources == oldSelf.resources)
+            - message: gpuType, instanceTypeRef, workingDir, queueName, masterPort,
+                and rdma can only change with a re-run (increment spec.runID)
+              rule: self.runID != oldSelf.runID || (has(self.gpuType) == has(oldSelf.gpuType)
+                && (!has(self.gpuType) || self.gpuType == oldSelf.gpuType) && has(self.instanceTypeRef)
+                == has(oldSelf.instanceTypeRef) && (!has(self.instanceTypeRef) ||
+                self.instanceTypeRef == oldSelf.instanceTypeRef) && has(self.workingDir)
+                == has(oldSelf.workingDir) && (!has(self.workingDir) || self.workingDir
+                == oldSelf.workingDir) && has(self.queueName) == has(oldSelf.queueName)
+                && (!has(self.queueName) || self.queueName == oldSelf.queueName) &&
+                has(self.masterPort) == has(oldSelf.masterPort) && (!has(self.masterPort)
+                || self.masterPort == oldSelf.masterPort) && has(self.rdma) == has(oldSelf.rdma)
+                && (!has(self.rdma) || self.rdma == oldSelf.rdma))
+            - message: spec.env cannot override reserved platform variables or PET_*
+                variables
+              rule: '!has(self.env) || self.env.all(e, !(e.name in [''TASK_ID'',''RUN_ID'',''RESTART_COUNT'',''NNODES'',''NODE_RANK'',''MASTER_ADDR'',''MASTER_PORT''])
+                && !e.name.startsWith(''PET_''))'
+            - message: each spec.envFrom entry must set exactly one of configMapRef
+                or secretRef
+              rule: '!has(self.envFrom) || self.envFrom.all(s, has(s.configMapRef)
+                != has(s.secretRef))'
           status:
             description: TrainTaskStatus defines the observed state of TrainTask.
             properties:

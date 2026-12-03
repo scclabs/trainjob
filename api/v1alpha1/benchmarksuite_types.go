@@ -93,9 +93,30 @@ type BenchmarkSuiteSpec struct {
 	// +optional
 	SharedStorage []StorageMount `json:"sharedStorage,omitempty"`
 
+	// ModelMounts mounts warmed ModelHub caches read-only into each benchmark worker.
+	// +optional
+	ModelMounts []ModelMountSpec `json:"modelMounts,omitempty"`
+
+	// ImagePullSecrets references secrets in the same namespace for pulling
+	// private benchmark images.
+	// +optional
+	ImagePullSecrets []corev1.LocalObjectReference `json:"imagePullSecrets,omitempty"`
+
+	// NodeSelector is merged into each benchmark worker's node selector.
+	// +optional
+	NodeSelector map[string]string `json:"nodeSelector,omitempty"`
+
+	// Tolerations are applied to every benchmark worker pod.
+	// +optional
+	Tolerations []corev1.Toleration `json:"tolerations,omitempty"`
+
 	// Env injects extra environment variables into benchmark workers.
 	// +optional
 	Env []corev1.EnvVar `json:"env,omitempty"`
+
+	// EnvFrom populates environment variables from ConfigMaps or Secrets.
+	// +optional
+	EnvFrom []corev1.EnvFromSource `json:"envFrom,omitempty"`
 
 	// Suspend pauses active benchmark steps.
 	// +optional
