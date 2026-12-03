@@ -1,0 +1,48 @@
+image:
+  repository: ghcr.io/scclabs/nodehealth
+  tag: ""
+  pullPolicy: IfNotPresent
+
+replicaCount: 1
+leaderElection: true
+
+serviceAccount:
+  create: true
+  name: nodehealth
+
+rbac:
+  create: true
+
+crds:
+  install: true
+  keep: true
+
+controller:
+  unhealthyConditions: "GPUXidError=True,RDMALinkDown=True,GPUHealthy=False"
+  unhealthyTaintKey: "scclabs.dev/node-unhealthy"
+  suspectedTaintKey: "scclabs.dev/node-suspected"
+  poolSelector: ""
+  maxUnhealthyPercent: 5
+  maxUnhealthyMin: 1
+  autoClearHealthy: false
+  minDistinctTasks: 2
+  aggregationWindow: "30m"
+  diagnosticImage: ""
+  diagnosticCommand: ""
+  diagnosticGPUCount: 0
+  diagnosticTimeoutSeconds: 300
+  extraTolerationKeys: "nvidia.com/gpu"
+  minMetricValue: 0
+
+resources:
+  limits:
+    cpu: 300m
+    memory: 192Mi
+  requests:
+    cpu: 50m
+    memory: 64Mi
+
+tolerations:
+  - key: node-role.kubernetes.io/control-plane
+    operator: Exists
+    effect: NoSchedule

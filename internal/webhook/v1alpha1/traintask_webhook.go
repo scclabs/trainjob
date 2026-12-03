@@ -67,7 +67,7 @@ func SetupTrainTaskWebhookWithManager(mgr ctrl.Manager) error {
 // ValidateCreate implements webhook.CustomValidator.
 func (w *TrainTaskWebhook) ValidateCreate(_ context.Context, task *trainjobv1alpha1.TrainTask) (admission.Warnings, error) {
 	traintasklog.V(1).Info("validating create", "name", task.Name)
-	return nil, w.validate(task)
+	return deprecationWarnings(task), w.validate(task)
 }
 
 // ValidateUpdate implements webhook.CustomValidator.
@@ -78,8 +78,9 @@ func (w *TrainTaskWebhook) ValidateCreate(_ context.Context, task *trainjobv1alp
 // description, terminationGracePeriodSeconds, ttlSecondsAfterFinished).
 func (w *TrainTaskWebhook) ValidateUpdate(_ context.Context,
 	oldTask, newTask *trainjobv1alpha1.TrainTask) (admission.Warnings, error) {
+	warnings := deprecationWarnings(newTask)
 	if err := w.validate(newTask); err != nil {
-		return nil, err
+		return warnings, err
 	}
 
 	var errs field.ErrorList
@@ -91,10 +92,24 @@ func (w *TrainTaskWebhook) ValidateUpdate(_ context.Context,
 		errs = append(errs, validateRunIDFrozenFields(&oldTask.Spec, &newTask.Spec)...)
 	}
 	if len(errs) > 0 {
-		return nil, apierrors.NewInvalid(schema.GroupKind{Group: trainjobv1alpha1.GroupVersion.Group,
+		return warnings, apierrors.NewInvalid(schema.GroupKind{Group: trainjobv1alpha1.GroupVersion.Group,
 			Kind: "TrainTask"}, newTask.Name, errs)
 	}
-	return nil, nil
+	return warnings, nil
+}
+
+func deprecationWarnings(task *trainjobv1alpha1.TrainTask) admission.Warnings {
+	var warnings admission.Warnings
+	if task.Spec.DesiredState == trainjobv1alpha1.DesiredStateStopped {
+		warnings = append(warnings, "spec.desiredState is deprecated; use spec.suspend instead")
+	}
+	if task.Spec.PublicData != nil {
+		warnings = append(warnings, "spec.publicData is deprecated; use spec.sharedStorage with readOnly: true instead")
+	}
+	if task.Spec.QueueName != "" && task.Spec.QueueName != "none" {
+		warnings = append(warnings, "spec.queueName is deprecated; set metadata.labels[\"kueue.x-k8s.io/queue-name\"] instead")
+	}
+	return warnings
 }
 
 func validateRunIDFrozenFields(oldSpec, newSpec *trainjobv1alpha1.TrainTaskSpec) field.ErrorList {

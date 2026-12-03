@@ -291,3 +291,26 @@ func TestUpdateFreezesStructuralFieldsWithinARun(t *testing.T) {
 		t.Fatalf("mutable lifecycle/tolerance update rejected: %v", err)
 	}
 }
+
+func TestDeprecationWarnings(t *testing.T) {
+	w := &TrainTaskWebhook{}
+
+	// Clean task emits no deprecation warnings.
+	clean := mkTask()
+	if warnings, err := w.ValidateCreate(context.Background(), clean); err != nil || len(warnings) != 0 {
+		t.Fatalf("clean task warnings=%v err=%v, want none", warnings, err)
+	}
+
+	// Deprecated fields emit warnings without rejecting the task.
+	dep := mkTask()
+	dep.Spec.DesiredState = trainjobv1alpha1.DesiredStateStopped
+	dep.Spec.PublicData = &trainjobv1alpha1.StorageMount{ClaimName: "pub", MountPath: "/pub", ReadOnly: true}
+	dep.Spec.QueueName = "gpu"
+	warnings, err := w.ValidateCreate(context.Background(), dep)
+	if err != nil {
+		t.Fatalf("deprecated fields must remain accepted: %v", err)
+	}
+	if len(warnings) != 3 {
+		t.Fatalf("warnings = %v (len %d), want 3", warnings, len(warnings))
+	}
+}

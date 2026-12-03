@@ -253,6 +253,7 @@ type TrainTaskSpec struct {
 	ModelMounts []ModelMountSpec `json:"modelMounts,omitempty"`
 
 	// PublicData is an optional read-only platform dataset mount.
+	// Deprecated: use spec.sharedStorage with readOnly: true instead.
 	PublicData *StorageMount `json:"publicData,omitempty"`
 
 	// RDMA controls whether workers request hostNetwork and an RDMA device.
@@ -286,6 +287,7 @@ type TrainTaskSpec struct {
 
 	// DesiredState stops or continues the task. Stopping releases workers and
 	// keeps RUN_ID; continuing resets both restart counters.
+	// Deprecated: use spec.suspend instead.
 	// +kubebuilder:default=Running
 	// +kubebuilder:validation:Enum=Running;Stopped
 	DesiredState DesiredState `json:"desiredState,omitempty"`

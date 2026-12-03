@@ -90,6 +90,7 @@ spec:
                 description: |-
                   DesiredState stops or continues the task. Stopping releases workers and
                   keeps RUN_ID; continuing resets both restart counters.
+                  Deprecated: use spec.suspend instead.
                 enum:
                 - Running
                 - Stopped
@@ -439,8 +440,9 @@ spec:
                 description: NodeSelector is merged into the worker node selector.
                 type: object
               publicData:
-                description: PublicData is an optional read-only platform dataset
-                  mount.
+                description: |-
+                  PublicData is an optional read-only platform dataset mount.
+                  Deprecated: use spec.sharedStorage with readOnly: true instead.
                 properties:
                   claimName:
                     description: ClaimName is the PVC to mount.
@@ -1034,6 +1036,7 @@ spec:
                           description: |-
                             DesiredState stops or continues the task. Stopping releases workers and
                             keeps RUN_ID; continuing resets both restart counters.
+                            Deprecated: use spec.suspend instead.
                           enum:
                           - Running
                           - Stopped
@@ -1388,8 +1391,9 @@ spec:
                             selector.
                           type: object
                         publicData:
-                          description: PublicData is an optional read-only platform
-                            dataset mount.
+                          description: |-
+                            PublicData is an optional read-only platform dataset mount.
+                            Deprecated: use spec.sharedStorage with readOnly: true instead.
                           properties:
                             claimName:
                               description: ClaimName is the PVC to mount.
@@ -1634,6 +1638,7 @@ spec:
                     description: |-
                       DesiredState stops or continues the task. Stopping releases workers and
                       keeps RUN_ID; continuing resets both restart counters.
+                      Deprecated: use spec.suspend instead.
                     enum:
                     - Running
                     - Stopped
@@ -1984,8 +1989,9 @@ spec:
                     description: NodeSelector is merged into the worker node selector.
                     type: object
                   publicData:
-                    description: PublicData is an optional read-only platform dataset
-                      mount.
+                    description: |-
+                      PublicData is an optional read-only platform dataset mount.
+                      Deprecated: use spec.sharedStorage with readOnly: true instead.
                     properties:
                       claimName:
                         description: ClaimName is the PVC to mount.

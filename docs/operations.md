@@ -220,3 +220,12 @@ helm rollback trainjob <REVISION> -n trainjob-system --wait
 - 没有扩容与压测数据，第 6 节的资源数值是默认值，不是容量规划结果。
 - 没有备份与恢复工具。第 3.1 节的备份只是对象导出，恢复时需要人工 `kubectl apply`，并处理 `status` 与 `runID` 的语义。
 - 没有 NetworkPolicy，见 [安全与权限 §10](security.md#10-当前未覆盖的内容)。
+
+## 10. 独立节点健康组件（`nodehealth`）与 Kueue `waitForPodsReady`
+
+`trainjob` 对 `nodes` 仅保留只读权限；节点自动隔离、疑似故障聚合与主动诊断压测由独立部署的 `nodehealth` 组件（`cmd/nodehealth`、`charts/nodehealth`）承担：
+
+1. **第一层（确定性硬件故障隔离）**：`nodehealth` 监听 NPD/DCGM 写入的 `NodeCondition`（默认 `GPUXidError=True,RDMALinkDown=True,GPUHealthy=False`），在不超过 `--max-unhealthy-percent`（默认 `5%`，小集群保底 `--max-unhealthy-min=1`）隔离上限的前提下打上 `scclabs.dev/node-unhealthy=true:NoSchedule`。
+2. **第二/三层（疑似上报 `NodeReport` + 主动诊断压测）**：多任务聚合达到 `--min-distinct-tasks`（默认 `2`）且未触及隔离上限时，对节点打临时污点 `scclabs.dev/node-suspected=true:NoSchedule`，并绕开 Kueue 直接在该节点启动诊断 `batch/v1 Job`。指标达标则自动解封，否则升级为 `scclabs.dev/node-unhealthy=true:NoSchedule`。
+3. **与 `trainjob` 联动**：在 `charts/trainjob/values.yaml` 中设置 `controller.unhealthyNodeTaints: "scclabs.dev/node-unhealthy"`（仅配置**已确认**故障污点，不要配置 `node-suspected`），即可让运行中任务在节点被确认故障时转入 `NodeFailure` 独立预算重排。
+4. **Kueue `waitForPodsReady` 必配项**：给节点打 `NoSchedule` 不会减少 ClusterQueue 的 `nominalQuota`。建议在 Kueue 的 `kueue-manager-config` 中开启 `waitForPodsReady`（参考 [examples/kueue/kueue-wait-for-pods-ready.yaml](../examples/kueue/kueue-wait-for-pods-ready.yaml)），使因节点隔离而无法调度的成组任务超时后自动退回队列，避免长期占死配额。
