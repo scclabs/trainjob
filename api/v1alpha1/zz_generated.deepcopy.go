@@ -649,6 +649,11 @@ func (in *TrainTaskStatus) DeepCopyInto(out *TrainTaskStatus) {
 		in, out := &in.CompletionTime, &out.CompletionTime
 		*out = (*in).DeepCopy()
 	}
+	if in.Resources != nil {
+		in, out := &in.Resources, &out.Resources
+		*out = new(WorkerResources)
+		**out = **in
+	}
 	if in.ModelMounts != nil {
 		in, out := &in.ModelMounts, &out.ModelMounts
 		*out = make([]ResolvedModelMount, len(*in))

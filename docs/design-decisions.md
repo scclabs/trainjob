@@ -126,15 +126,15 @@
 
 ## D8 外部 CRD 以 unstructured 读取
 
-**决定**：`InstanceType` 与 `ModelCache` 以 unstructured 方式读取。对应 CRD 未安装时，operator 仍能启动，只是相关任务挂起。
+**决定**：`InstanceType` 与 `ModelCache` 以 unstructured 方式读取。对应 CRD 未安装时，operator 仍能启动，只是相关任务挂起。与 `devbox`（v0.8 起通过标签把资源注入完全交给 workspace Pod webhook）不同，`trainjob` 必须在控制器内提前解析 `InstanceType` 并把完整资源、RDMA 与调度字段渲染进 `TrainingRuntime`/`TrainJob`。
 
-**代码体现**：只有在 REST mapping 存在时才注册对应的 watch（见 [架构说明 §9](architecture.md#9-外部-crd-的读取方式)）。
+**代码体现**：只有在 REST mapping 存在时才注册对应的 watch（见 [架构说明 §9](architecture.md#9-外部-crd-的读取方式)）。`internal/render/instancetype.go` 按 `workspace.scclabs.dev/v1alpha1` 真实 CRD 严格解析 `cpu`/`memory`/`gpu`/`gpuModel`/`ephemeralStorage`/`rdma`/`nodeSelector`/`tolerations`，在独立内存副本中展开而不改写 `task.Spec`，并把生效资源回写到 `status.resources` 与 `status.gpuType`；上游 CRD 通过 `make sync-workspace-crd` 同步到 `test/contract/testdata/` 由 `make test-contract` 校验。同时已删除仅打标的 `spec.instanceType`，防止 Pod webhook 在 Kueue 准入之后二次补齐资源造成配额账目不一致。
 
 **取舍**：
-- 收益：trainjob 不强依赖 workspace 或 modelhub 的 API，可以单独安装。
-- 代价：类型不安全，字段名拼写错误在编译期发现不了，只能靠测试覆盖。
+- 收益：trainjob 不强依赖 workspace 或 modelhub 的编译期 API，可单独安装；同时 Kueue 在 `TrainJob` 层面按完整模板计算整组配额，与最终 Pod 规格完全一致，且渲染器能正确计算 `/dev/shm`、RDMA 模式（HostNetwork/Multus/IB）与纯 CPU（`gpu=0`）场景。
+- 代价：unstructured 读取在编译期不检查字段名，需要依靠 `test/contract` 里的上游 CRD 契约测试守卫字段一致性。
 
-**理由**：仓库中的架构说明记录了这一做法，没有解释取舍。推断的原因是这两个 CRD 属于其它组件，不应该让 trainjob 的编译依赖它们。
+**理由**：Kueue 在 Pod 创建之前就基于 `TrainJob` 模板核算整组配额，若等 Pod 创建阶段再由 workspace webhook 注入资源会导致配额账目错配；此外渲染 `/dev/shm` 与 RDMA 网络模式也依赖预先知晓内存与 RDMA 规格。
 
 ---
 

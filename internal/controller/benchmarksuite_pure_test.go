@@ -152,11 +152,11 @@ func TestBuildStepTrainTask(t *testing.T) {
 		Labels:      map[string]string{testWorkspaceLabel: "ws-1", "team": "infra", "kueue.x-k8s.io/queue-name": testQueueName},
 		Annotations: map[string]string{testPriorityKey: testPriorityHigh, testNoteKey: "drop-me"},
 		Spec: trainjobv1alpha1.BenchmarkSuiteSpec{
-			Image:        "ghcr.io/scclabs/nccl-bench:v1",
-			Command:      []string{testBenchCommand},
-			InstanceType: testInstanceType,
-			QueueName:    testQueueName,
-			Env:          []corev1.EnvVar{{Name: "NCCL_DEBUG", Value: "INFO"}},
+			Image:           "ghcr.io/scclabs/nccl-bench:v1",
+			Command:         []string{testBenchCommand},
+			InstanceTypeRef: testInstanceType,
+			QueueName:       testQueueName,
+			Env:             []corev1.EnvVar{{Name: "NCCL_DEBUG", Value: "INFO"}},
 		},
 	}
 	const taskName = "nccl-w4"
@@ -180,8 +180,11 @@ func TestBuildStepTrainTask(t *testing.T) {
 	if _, ok := task.Annotations[testNoteKey]; ok {
 		t.Fatalf("non-kueue annotation leaked into child: %+v", task.Annotations)
 	}
-	if task.Spec.Workers != 4 || task.Spec.Image != suite.Spec.Image || task.Spec.InstanceType != testInstanceType {
+	if task.Spec.Workers != 4 || task.Spec.Image != suite.Spec.Image || task.Spec.InstanceTypeRef != testInstanceType {
 		t.Fatalf("spec not copied: %+v", task.Spec)
+	}
+	if task.Spec.TTLSecondsAfterFinished == nil || *task.Spec.TTLSecondsAfterFinished <= 0 {
+		t.Fatalf("benchmark step task must set a positive TTLSecondsAfterFinished, got %v", task.Spec.TTLSecondsAfterFinished)
 	}
 	if !slices.Equal(task.Spec.Command, []string{testBenchCommand}) {
 		t.Fatalf("command = %v", task.Spec.Command)

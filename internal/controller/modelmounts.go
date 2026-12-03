@@ -46,11 +46,11 @@ var ModelCacheGVK = schema.GroupVersionKind{
 const defaultModelMountRoot = "/models/"
 
 // resolveModelMounts turns each spec.modelMounts entry into the read-only PVC
-// coordinates the renderer already understands. The mounts are appended to the
-// in-memory spec only: the stored object keeps the user's entry, and status
+// coordinates the renderer already understands. The mounts are appended to
+// effective.Spec only: task.Spec keeps the user's entry, and task.Status
 // records what was mounted.
 // It reports false when the mounts are not usable yet; the condition says why.
-func (r *TrainTaskReconciler) resolveModelMounts(ctx context.Context, task *trainjobv1alpha1.TrainTask) bool {
+func (r *TrainTaskReconciler) resolveModelMounts(ctx context.Context, task, effective *trainjobv1alpha1.TrainTask) bool {
 	if len(task.Spec.ModelMounts) == 0 {
 		task.Status.ModelMounts = nil
 		meta.RemoveStatusCondition(&task.Status.Conditions, ConditionModelMountsReady)
@@ -60,11 +60,11 @@ func (r *TrainTaskReconciler) resolveModelMounts(ctx context.Context, task *trai
 	// overlap when equal or nested, as the webhook checks for sharedStorage and
 	// publicData; the claim does not matter.
 	var taken []string
-	for _, mount := range task.Spec.SharedStorage {
+	for _, mount := range effective.Spec.SharedStorage {
 		taken = append(taken, path.Clean(mount.MountPath))
 	}
-	if task.Spec.PublicData != nil {
-		taken = append(taken, path.Clean(task.Spec.PublicData.MountPath))
+	if effective.Spec.PublicData != nil {
+		taken = append(taken, path.Clean(effective.Spec.PublicData.MountPath))
 	}
 
 	resolved := make([]trainjobv1alpha1.ResolvedModelMount, 0, len(task.Spec.ModelMounts))
@@ -120,7 +120,7 @@ func (r *TrainTaskReconciler) resolveModelMounts(ctx context.Context, task *trai
 		resolved = append(resolved, trainjobv1alpha1.ResolvedModelMount{
 			ModelCache: mount.ModelCache, ClaimName: claim, MountPath: cleaned, SubPath: subPath,
 		})
-		task.Spec.SharedStorage = append(task.Spec.SharedStorage, trainjobv1alpha1.StorageMount{
+		effective.Spec.SharedStorage = append(effective.Spec.SharedStorage, trainjobv1alpha1.StorageMount{
 			ClaimName: claim, MountPath: cleaned, ReadOnly: true, SubPath: subPath,
 		})
 	}

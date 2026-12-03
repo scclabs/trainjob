@@ -94,6 +94,9 @@ const (
 
 	// LabelInstanceType stamps the selected Workspace InstanceType onto worker pods.
 	LabelInstanceType = "workspace.scclabs.dev/instance-type"
+	// LabelRDMA opts a worker Pod into RDMA on an RDMA-capable InstanceType.
+	LabelRDMA     = "workspace.scclabs.dev/rdma"
+	rdmaLabelTrue = "true"
 	// WorkspaceLabelPrefix matches Workspace coordination labels propagated to TrainingRuntime/TrainJob.
 	WorkspaceLabelPrefix = "workspace.scclabs.dev/"
 	// KueuePrefix matches Kueue labels and annotations propagated to child objects.
@@ -122,8 +125,19 @@ type Options struct {
 }
 
 // QueueName returns the Kueue LocalQueue a task is queued through, or "" when
-// queueing is disabled for it. The task's own spec wins over the default.
+// queueing is disabled for it. Priority: explicit opt-out ("none") >
+// metadata.labels["kueue.x-k8s.io/queue-name"] > spec.queueName (deprecated) >
+// operator defaultQueueName.
 func QueueName(task *trainjobv1alpha1.TrainTask, opts Options) string {
+	if task.Spec.QueueName == NoQueue {
+		return ""
+	}
+	if labelQueue := strings.TrimSpace(task.Labels[QueueNameLabel]); labelQueue != "" {
+		if labelQueue == NoQueue {
+			return ""
+		}
+		return labelQueue
+	}
 	name := task.Spec.QueueName
 	if name == "" {
 		name = opts.DefaultQueueName
@@ -144,6 +158,9 @@ type Round struct {
 	RestartCount int32
 	// ExcludedNodes are hostnames that must not host the new workers.
 	ExcludedNodes []string
+	// Flavor holds the resolved workspace InstanceType shape when
+	// spec.instanceTypeRef is set.
+	Flavor *InstanceTypeShape
 }
 
 // Names returns the name shared by the TrainingRuntime and TrainJob of a round.
@@ -194,6 +211,62 @@ func RDMAEnabled(spec *trainjobv1alpha1.TrainTaskSpec) bool {
 	return spec.Workers > 1 && spec.Resources.GPUsPerWorker >= 8
 }
 
+// rdmaLabelValue reads workspace.scclabs.dev/rdma from task labels or annotations.
+func rdmaLabelValue(task *trainjobv1alpha1.TrainTask) string {
+	if task == nil {
+		return ""
+	}
+	if v := strings.TrimSpace(task.Labels[LabelRDMA]); v != "" {
+		return v
+	}
+	return strings.TrimSpace(task.Annotations[LabelRDMA])
+}
+
+// RDMAEnabledForTask reports whether RDMA should be wired into worker pods.
+// When spec.instanceTypeRef (or r.Flavor) is used, RDMA follows workspace
+// semantics: it is enabled only when explicitly requested via
+// workspace.scclabs.dev/rdma=true or spec.rdma=true. Otherwise it falls back
+// to RDMAEnabled.
+func RDMAEnabledForTask(task *trainjobv1alpha1.TrainTask, r Round) bool {
+	if task == nil {
+		return false
+	}
+	labelVal := rdmaLabelValue(task)
+	if task.Spec.InstanceTypeRef != "" || r.Flavor != nil {
+		if task.Spec.RDMA != nil {
+			return *task.Spec.RDMA
+		}
+		return labelVal == rdmaLabelTrue
+	}
+	if task.Spec.RDMA != nil {
+		return *task.Spec.RDMA
+	}
+	switch labelVal {
+	case rdmaLabelTrue:
+		return true
+	case "false":
+		return false
+	default:
+		return RDMAEnabled(&task.Spec)
+	}
+}
+
+// ValidateFlavorRDMA verifies that an RDMA request on an InstanceType-backed
+// task is compatible with the flavor's RDMA capability.
+func ValidateFlavorRDMA(task *trainjobv1alpha1.TrainTask, flavor *InstanceTypeShape) error {
+	if task == nil || flavor == nil {
+		return nil
+	}
+	if labelVal := rdmaLabelValue(task); labelVal != "" && labelVal != rdmaLabelTrue && labelVal != "false" {
+		return fmt.Errorf("invalid %s value %q: must be \"true\" or \"false\"", LabelRDMA, labelVal)
+	}
+	requested := RDMAEnabledForTask(task, Round{Flavor: flavor})
+	if requested && flavor.RDMA == nil {
+		return fmt.Errorf("InstanceType %q does not support RDMA; only RDMA-capable flavors may enable RDMA", task.Spec.InstanceTypeRef)
+	}
+	return nil
+}
+
 // ObjectLabels are applied to every object the operator creates for a task.
 func ObjectLabels(taskName string, r Round) map[string]string {
 	return map[string]string{
@@ -215,6 +288,17 @@ func TrainingRuntime(task *trainjobv1alpha1.TrainTask, r Round, opts Options) *t
 	podLabels := propagatedLabels(task, ObjectLabels(task.Name, r))
 	podLabels[TrainerNodeLabel] = "trainer"
 	podAnnotations := propagatedAnnotations(task)
+	if RDMAEnabledForTask(task, r) && r.Flavor != nil && r.Flavor.RDMA != nil &&
+		r.Flavor.RDMA.Mode == RDMAModeMultus && len(r.Flavor.RDMA.Annotations) > 0 {
+		if podAnnotations == nil {
+			podAnnotations = map[string]string{}
+		}
+		for k, v := range r.Flavor.RDMA.Annotations {
+			if _, exists := podAnnotations[k]; !exists {
+				podAnnotations[k] = v
+			}
+		}
+	}
 
 	return &trainerv1alpha1.TrainingRuntime{
 		Name:      name,
@@ -286,10 +370,24 @@ func WorkerPodSpec(task *trainjobv1alpha1.TrainTask, r Round, opts Options) core
 		limits[GPUKey] = gpu
 		requests[GPUKey] = gpu.DeepCopy()
 	}
-	if RDMAEnabled(spec) {
-		rdmaKey, rdmaQty := rdmaResource(opts)
-		limits[rdmaKey] = rdmaQty
-		requests[rdmaKey] = rdmaQty.DeepCopy()
+	if r.Flavor != nil && r.Flavor.EphemeralStorage != "" {
+		if qty, err := resource.ParseQuantity(r.Flavor.EphemeralStorage); err == nil && qty.Sign() > 0 {
+			limits[corev1.ResourceEphemeralStorage] = qty
+			requests[corev1.ResourceEphemeralStorage] = qty.DeepCopy()
+		}
+	}
+	rdmaOn := RDMAEnabledForTask(task, r)
+	if rdmaOn {
+		if r.Flavor != nil && r.Flavor.RDMA != nil {
+			for k, qty := range r.Flavor.RDMA.Resources {
+				limits[k] = qty.DeepCopy()
+				requests[k] = qty.DeepCopy()
+			}
+		} else {
+			rdmaKey, rdmaQty := rdmaResource(opts)
+			limits[rdmaKey] = rdmaQty
+			requests[rdmaKey] = rdmaQty.DeepCopy()
+		}
 	}
 
 	volumes := []corev1.Volume{sharedMemoryVolume(memory, opts.SharedMemoryRatio)}
@@ -339,9 +437,23 @@ func WorkerPodSpec(task *trainjobv1alpha1.TrainTask, r Round, opts Options) core
 	if opts.ServiceAccountName != "" {
 		podSpec.ServiceAccountName = opts.ServiceAccountName
 	}
-	if RDMAEnabled(spec) {
-		podSpec.HostNetwork = true
-		podSpec.DNSPolicy = corev1.DNSClusterFirstWithHostNet
+	if rdmaOn {
+		mode := RDMAModeHostNetwork
+		if r.Flavor != nil && r.Flavor.RDMA != nil {
+			if r.Flavor.RDMA.Mode != "" {
+				mode = r.Flavor.RDMA.Mode
+			}
+			if podSpec.NodeSelector == nil {
+				podSpec.NodeSelector = map[string]string{}
+			}
+			if _, exists := podSpec.NodeSelector[LabelRDMA]; !exists {
+				podSpec.NodeSelector[LabelRDMA] = rdmaLabelTrue
+			}
+		}
+		if mode == RDMAModeHostNetwork {
+			podSpec.HostNetwork = true
+			podSpec.DNSPolicy = corev1.DNSClusterFirstWithHostNet
+		}
 	}
 	return podSpec
 }
@@ -579,9 +691,7 @@ func propagatedLabels(task *trainjobv1alpha1.TrainTask, owned map[string]string)
 				out[k] = v
 			}
 		}
-		if task.Spec.InstanceType != "" {
-			out[LabelInstanceType] = task.Spec.InstanceType
-		} else if task.Spec.InstanceTypeRef != "" {
+		if task.Spec.InstanceTypeRef != "" {
 			out[LabelInstanceType] = task.Spec.InstanceTypeRef
 		}
 	}

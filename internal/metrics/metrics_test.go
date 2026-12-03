@@ -27,12 +27,14 @@ import (
 	trainjobv1alpha1 "github.com/scclabs/trainjob/api/v1alpha1"
 )
 
+const testMetricsNS = "ns-a"
+
 func TestTaskCollectorEmitsExpectedGauges(t *testing.T) {
 	s := runtime.NewScheme()
 	_ = trainjobv1alpha1.AddToScheme(s)
 
 	running := &trainjobv1alpha1.TrainTask{
-		Name: "run-1", Namespace: "ns-a",
+		Name: "run-1", Namespace: testMetricsNS,
 		Spec: trainjobv1alpha1.TrainTaskSpec{
 			Workers:   2,
 			Resources: trainjobv1alpha1.WorkerResources{GPUsPerWorker: 8},
@@ -47,7 +49,7 @@ func TestTaskCollectorEmitsExpectedGauges(t *testing.T) {
 		},
 	}
 	failed := &trainjobv1alpha1.TrainTask{
-		Name: "fail-1", Namespace: "ns-a",
+		Name: "fail-1", Namespace: testMetricsNS,
 		Spec: trainjobv1alpha1.TrainTaskSpec{Workers: 1, RunID: 1},
 		Status: trainjobv1alpha1.TrainTaskStatus{
 			Phase:         trainjobv1alpha1.PhaseFailed,
@@ -91,4 +93,58 @@ func TestTaskCollectorEmitsExpectedGauges(t *testing.T) {
 	if got["trainjob_task_metered_gpu_seconds|name=run-1|namespace=ns-a|run_id=1"] != 960 {
 		t.Fatalf("metered gpu seconds = %v, want 960", got["trainjob_task_metered_gpu_seconds|name=run-1|namespace=ns-a|run_id=1"])
 	}
+}
+
+func TestTaskCollectorUsesEffectiveStatusResources(t *testing.T) {
+	s := runtime.NewScheme()
+	_ = trainjobv1alpha1.AddToScheme(s)
+
+	// Spec keeps default 1 GPU, while resolved InstanceType has 8 GPUs.
+	flavored := &trainjobv1alpha1.TrainTask{
+		Name: "flavored-run", Namespace: testMetricsNS,
+		Spec: trainjobv1alpha1.TrainTaskSpec{
+			Workers:         2,
+			InstanceTypeRef: "gpu-5090-8x",
+			Resources:       trainjobv1alpha1.WorkerResources{GPUsPerWorker: 1},
+			RunID:           1,
+		},
+		Status: trainjobv1alpha1.TrainTaskStatus{
+			Phase:     trainjobv1alpha1.PhaseRunning,
+			RunID:     1,
+			Resources: &trainjobv1alpha1.WorkerResources{GPUsPerWorker: 8, CPU: "125", Memory: "990Gi"},
+		},
+	}
+	// Pure CPU flavor resolves to 0 GPUs even though spec defaults to 1.
+	cpuOnly := &trainjobv1alpha1.TrainTask{
+		Name: "cpu-run", Namespace: testMetricsNS,
+		Spec: trainjobv1alpha1.TrainTaskSpec{
+			Workers:         4,
+			InstanceTypeRef: "cpu-16c61g",
+			Resources:       trainjobv1alpha1.WorkerResources{GPUsPerWorker: 1},
+			RunID:           1,
+		},
+		Status: trainjobv1alpha1.TrainTaskStatus{
+			Phase:     trainjobv1alpha1.PhaseRunning,
+			RunID:     1,
+			Resources: &trainjobv1alpha1.WorkerResources{GPUsPerWorker: 0, CPU: "16", Memory: "61Gi"},
+		},
+	}
+
+	c := fake.NewClientBuilder().WithScheme(s).WithObjects(flavored, cpuOnly).Build()
+	reg := prometheus.NewRegistry()
+	reg.MustRegister(&TaskCollector{reader: c})
+
+	mfs, err := reg.Gather()
+	if err != nil {
+		t.Fatalf("gather: %v", err)
+	}
+	for _, mf := range mfs {
+		if mf.GetName() == "trainjob_active_gpus" {
+			if got := mf.GetMetric()[0].GetGauge().GetValue(); got != 16 {
+				t.Fatalf("active_gpus = %v, want 16 (2*8 + 4*0)", got)
+			}
+			return
+		}
+	}
+	t.Fatal("trainjob_active_gpus metric not found")
 }

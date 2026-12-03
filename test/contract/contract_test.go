@@ -68,8 +68,15 @@ func run(m *testing.M) int {
 		return 1
 	}
 
+	crdPaths := append(
+		[]string{
+			filepath.Join("..", "..", "config", "crd", "bases"),
+			filepath.Join("testdata"),
+		},
+		trainerCRDs...,
+	)
 	env := &envtest.Environment{
-		CRDDirectoryPaths:     append([]string{filepath.Join("..", "..", "config", "crd", "bases")}, trainerCRDs...),
+		CRDDirectoryPaths:     crdPaths,
 		ErrorIfCRDPathMissing: true,
 	}
 	cfg, err := env.Start()
@@ -268,7 +275,6 @@ func TestTrainTaskSchemaRejects(t *testing.T) {
 		{"grace period too long", func(s map[string]any) { s["terminationGracePeriodSeconds"] = int64(3601) }},
 		{"negative ttl", func(s map[string]any) { s["ttlSecondsAfterFinished"] = int64(-1) }},
 		{"description too long", func(s map[string]any) { s["description"] = strings.Repeat("a", 201) }},
-		{"instanceType too long", func(s map[string]any) { s["instanceType"] = strings.Repeat("a", 64) }},
 		{"instanceTypeRef too long", func(s map[string]any) { s["instanceTypeRef"] = strings.Repeat("a", 64) }},
 		{"modelMount without cache", func(s map[string]any) {
 			s["modelMounts"] = []any{map[string]any{"modelCache": ""}}
@@ -288,6 +294,105 @@ func TestTrainTaskSchemaRejects(t *testing.T) {
 			}
 			if !apierrors.IsInvalid(err) {
 				t.Fatalf("want an Invalid error, got: %v", err)
+			}
+		})
+	}
+}
+
+// TestWorkspaceInstanceTypeContract creates real workspace.scclabs.dev/v1alpha1
+// InstanceType objects against the synced upstream CRD, parses them with
+// render.ParseInstanceType, and verifies that the rendered TrainingRuntime and
+// TrainJob pass the real Trainer CRD schema.
+func TestWorkspaceInstanceTypeContract(t *testing.T) {
+	flavors := []*unstructured.Unstructured{
+		{Object: map[string]any{
+			"apiVersion": "workspace.scclabs.dev/v1alpha1",
+			"kind":       "InstanceType",
+			"metadata":   map[string]any{"name": "contract-cpu-16c61g"},
+			"spec": map[string]any{
+				"displayName": "CPU 16C / 61Gi",
+				"cpu":         "16",
+				"memory":      "61Gi",
+			},
+		}},
+		{Object: map[string]any{
+			"apiVersion": "workspace.scclabs.dev/v1alpha1",
+			"kind":       "InstanceType",
+			"metadata":   map[string]any{"name": "contract-gpu-5090-8x"},
+			"spec": map[string]any{
+				"displayName":      "8xRTX-5090",
+				"cpu":              "125",
+				"memory":           "990Gi",
+				"gpu":              int64(8),
+				"gpuModel":         "NVIDIA-GeForce-RTX-5090",
+				"ephemeralStorage": "2Ti",
+				"rdma": map[string]any{
+					"mode":      "HostNetwork",
+					"resources": map[string]any{"rdma/hca": "1"},
+				},
+				"tolerations": []any{
+					map[string]any{"key": "nvidia.com/gpu", "operator": "Exists", "effect": "NoSchedule"},
+				},
+			},
+		}},
+	}
+	for _, f := range flavors {
+		if err := k8sClient.Create(ctx(t), f); err != nil {
+			t.Fatalf("create InstanceType %s: %v", f.GetName(), err)
+		}
+	}
+
+	opts := render.Options{
+		GPULabel:          "nvidia.com/gpu.product",
+		GPUTolerationKeys: []string{"nvidia.com/gpu"},
+		SharedMemoryRatio: 0.5,
+	}
+
+	// Read back from apiserver so JSON/unstructured types match production.
+	for _, tc := range []struct {
+		name       string
+		flavorName string
+		rdmaLabel  string
+		wantGPUs   int64
+		wantHost   bool
+	}{
+		{"cpu-flavor", "contract-cpu-16c61g", "", 0, false},
+		{"gpu-flavor-no-rdma", "contract-gpu-5090-8x", "", 8, false},
+		{"gpu-flavor-with-rdma", "contract-gpu-5090-8x", "true", 8, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := &unstructured.Unstructured{}
+			got.SetGroupVersionKind(render.InstanceTypeGVK)
+			if err := k8sClient.Get(ctx(t), client.ObjectKey{Name: tc.flavorName}, got); err != nil {
+				t.Fatalf("get InstanceType %s: %v", tc.flavorName, err)
+			}
+			shape, err := render.ParseInstanceType(got)
+			if err != nil {
+				t.Fatalf("ParseInstanceType(%s): %v", tc.flavorName, err)
+			}
+			tk := renderedTask("it-"+tc.name, 2, 1, func(tk *trainjobv1alpha1.TrainTask) {
+				tk.Spec.InstanceTypeRef = tc.flavorName
+				if tc.rdmaLabel != "" {
+					tk.Labels = map[string]string{render.LabelRDMA: tc.rdmaLabel}
+				}
+			})
+			eff := render.ApplyInstanceTypeShape(tk, shape)
+			round := render.Round{RunID: 1, Round: 1, Flavor: &shape}
+			rt := render.TrainingRuntime(eff, round, opts)
+			if err := k8sClient.Create(ctx(t), rt); err != nil {
+				t.Fatalf("TrainingRuntime rejected: %v", err)
+			}
+			tj := render.TrainJob(eff, round, opts)
+			if err := k8sClient.Create(ctx(t), tj); err != nil {
+				t.Fatalf("TrainJob rejected: %v", err)
+			}
+			podSpec := rt.Spec.Template.Spec.ReplicatedJobs[0].Template.Spec.Template.Spec
+			gotGPUs := podSpec.Containers[0].Resources.Requests[render.GPUKey]
+			if gotGPUs.Value() != tc.wantGPUs {
+				t.Fatalf("gpu request = %d, want %d", gotGPUs.Value(), tc.wantGPUs)
+			}
+			if podSpec.HostNetwork != tc.wantHost {
+				t.Fatalf("hostNetwork = %v, want %v", podSpec.HostNetwork, tc.wantHost)
 			}
 		})
 	}

@@ -73,15 +73,10 @@ type BenchmarkSuiteSpec struct {
 	// GPUType pins workers to nodes exposing this GPU type label value.
 	GPUType string `json:"gpuType,omitempty"`
 
-	// InstanceType sets workspace.scclabs.dev/instance-type on child TrainTasks.
-	// +optional
-	// +kubebuilder:validation:MaxLength=63
-	InstanceType string `json:"instanceType,omitempty"`
-
 	// InstanceTypeRef names a cluster-scoped workspace.scclabs.dev/v1alpha1
 	// InstanceType flavor for every benchmark worker. Child TrainTasks resolve
 	// it natively (the flavor wins for resources and gpuType), so Resources and
-	// GPUType may stay empty. InstanceType remains the label-only hint.
+	// GPUType may stay empty.
 	// +optional
 	// +kubebuilder:validation:MaxLength=63
 	InstanceTypeRef string `json:"instanceTypeRef,omitempty"`

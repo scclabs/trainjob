@@ -202,17 +202,13 @@ type TrainTaskSpec struct {
 	// type label configured with --gpu-node-label (e.g. a100, h100).
 	GPUType string `json:"gpuType,omitempty"`
 
-	// InstanceType optionally records or requests a Workspace InstanceType label
-	// (`workspace.scclabs.dev/instance-type`) on rendered worker pods.
-	// +optional
-	// +kubebuilder:validation:MaxLength=63
-	InstanceType string `json:"instanceType,omitempty"`
-
 	// InstanceTypeRef names a cluster-scoped workspace.scclabs.dev/v1alpha1
 	// InstanceType flavor. The operator resolves it in memory: the flavor wins
-	// for resources (cpu/memory/gpusPerWorker) and gpuType, and contributes its
-	// nodeSelector, toleration and rdma setting. The stored spec keeps the
-	// user's bytes and status.instanceType records the applied flavor.
+	// for resources (cpu/memory/gpusPerWorker/ephemeralStorage) and gpuType,
+	// contributes its nodeSelector and tolerations, and provides RDMA settings
+	// when workspace.scclabs.dev/rdma=true (or spec.rdma=true) is requested.
+	// The stored spec keeps the user's bytes and status records the resolved
+	// flavor and effective compute shape.
 	// +optional
 	// +kubebuilder:validation:MaxLength=63
 	InstanceTypeRef string `json:"instanceTypeRef,omitempty"`
@@ -296,10 +292,11 @@ type TrainTaskSpec struct {
 	Suspend bool `json:"suspend,omitempty"`
 
 	// QueueName is the Kueue LocalQueue in this namespace that admits the task.
-	// It overrides the operator's default queue (--default-queue-name /
-	// Helm defaultQueueName). When neither is set the task is not queued
-	// through Kueue and its TrainJob starts unsuspended. Set it to the literal
-	// "none" to opt one task out while a default queue is configured.
+	// Deprecated: prefer the metadata label `kueue.x-k8s.io/queue-name`, which
+	// takes precedence over spec.queueName (matching devbox and workspace policy).
+	// When neither the label nor spec.queueName is set, the operator falls back
+	// to --default-queue-name (Helm defaultQueueName). Set spec.queueName to the
+	// literal "none" to opt one task out while a default queue is configured.
 	// +kubebuilder:validation:MaxLength=63
 	// +kubebuilder:validation:Pattern=`^(none|[a-z0-9]([-a-z0-9]*[a-z0-9])?)$`
 	QueueName string `json:"queueName,omitempty"`
@@ -427,6 +424,16 @@ type TrainTaskStatus struct {
 	// +optional
 	InstanceType string `json:"instanceType,omitempty"`
 
+	// Resources reports the effective per-worker compute shape for the current
+	// round (after applying spec.instanceTypeRef when set).
+	// +optional
+	Resources *WorkerResources `json:"resources,omitempty"`
+
+	// GPUType reports the effective GPU type for the current round (from
+	// spec.instanceTypeRef's gpuModel or spec.gpuType).
+	// +optional
+	GPUType string `json:"gpuType,omitempty"`
+
 	// ModelMounts reports the coordinates each spec.modelMounts entry resolved
 	// to for the current round.
 	// +optional
@@ -440,7 +447,7 @@ type TrainTaskStatus struct {
 // +kubebuilder:subresource:status
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
 // +kubebuilder:printcolumn:name="Workers",type=integer,JSONPath=`.spec.workers`
-// +kubebuilder:printcolumn:name="GPU/Worker",type=integer,JSONPath=`.spec.resources.gpusPerWorker`
+// +kubebuilder:printcolumn:name="GPU/Worker",type=integer,JSONPath=`.status.resources.gpusPerWorker`
 // +kubebuilder:printcolumn:name="Restarts",type=string,JSONPath=`.status.restartCount`
 // +kubebuilder:printcolumn:name="Preemptions",type=string,JSONPath=`.status.preemptionCount`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`

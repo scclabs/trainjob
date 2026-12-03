@@ -20,16 +20,24 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
 const (
-	testFlavorName   = "h100-8x"
-	testFlavorMemory = "512Gi"
+	testFlavorName   = "gpu-5090-8x"
+	testFlavorMemory = "990Gi"
 	testFlavorPool   = "bare-metal"
-	testGPUType      = "h100"
+	testGPUModel     = "NVIDIA-GeForce-RTX-5090"
+	testCPUKey       = "cpu"
+	testMemKey       = "memory"
 	testGPUKey       = "gpu"
+	testRDMAKey      = "rdma"
+	testModeKey      = "mode"
 	testPoolKey      = "scclabs.dev/pool"
+	testEphemeral2Ti = "2Ti"
+	testMem61Gi      = "61Gi"
+	testMem64Gi      = "64Gi"
 )
 
 func flavorObject(spec map[string]any) *unstructured.Unstructured {
@@ -43,103 +51,175 @@ func flavorObject(spec map[string]any) *unstructured.Unstructured {
 
 func TestParseInstanceType(t *testing.T) {
 	shape, err := ParseInstanceType(flavorObject(map[string]any{
-		"cpu":          int64(64),
-		"memory":       testFlavorMemory,
-		testGPUKey:     int64(8),
-		"gpuType":      testGPUType,
-		"rdma":         true,
+		testCPUKey:         "125",
+		testMemKey:         testFlavorMemory,
+		testGPUKey:         int64(8),
+		"gpuModel":         testGPUModel,
+		"ephemeralStorage": testEphemeral2Ti,
+		testRDMAKey: map[string]any{
+			testModeKey: RDMAModeHostNetwork,
+			"resources": map[string]any{
+				"rdma/hca": "1",
+			},
+		},
 		"nodeSelector": map[string]any{testPoolKey: testFlavorPool},
-		"toleration": map[string]any{
-			"key": "nvidia.com/gpu", "operator": "Exists", "effect": "NoSchedule",
+		"tolerations": []any{
+			map[string]any{
+				"key": "nvidia.com/gpu", "operator": "Exists", "effect": "NoSchedule",
+			},
+			map[string]any{
+				"key": "pool", "operator": "Equal", "value": testGPUKey, "effect": "NoSchedule",
+			},
 		},
 	}))
 	if err != nil {
 		t.Fatalf("ParseInstanceType: %v", err)
 	}
-	if shape.CPU != 64 || shape.GPUs != 8 || shape.GPUType != testGPUType || !shape.RDMA {
+	if shape.CPU != "125" || shape.GPUs != 8 || shape.GPUModel != testGPUModel || shape.EphemeralStorage != testEphemeral2Ti {
 		t.Fatalf("shape = %+v", shape)
 	}
 	if shape.Memory != testFlavorMemory || shape.NodeSelector[testPoolKey] != testFlavorPool {
 		t.Fatalf("memory = %q selector = %v", shape.Memory, shape.NodeSelector)
 	}
-	if shape.Toleration == nil || shape.Toleration.Key != "nvidia.com/gpu" ||
-		shape.Toleration.Operator != corev1.TolerationOpExists ||
-		shape.Toleration.Effect != corev1.TaintEffectNoSchedule {
-		t.Fatalf("toleration = %+v", shape.Toleration)
+	if shape.RDMA == nil || shape.RDMA.Mode != RDMAModeHostNetwork {
+		t.Fatalf("rdma = %+v", shape.RDMA)
+	}
+	if q := shape.RDMA.Resources[RDMAKey]; q.Value() != 1 {
+		t.Fatalf("rdma resources = %+v", shape.RDMA.Resources)
+	}
+	if len(shape.Tolerations) != 2 || shape.Tolerations[0].Key != "nvidia.com/gpu" || shape.Tolerations[1].Value != testGPUKey {
+		t.Fatalf("tolerations = %+v", shape.Tolerations)
 	}
 }
 
-func TestParseInstanceTypeRejectsInvalidMemory(t *testing.T) {
-	if _, err := ParseInstanceType(flavorObject(map[string]any{"memory": "lots"})); err == nil {
-		t.Fatal("invalid spec.memory accepted")
+func TestParseInstanceTypeCPUOnly(t *testing.T) {
+	shape, err := ParseInstanceType(flavorObject(map[string]any{
+		testCPUKey: "16",
+		testMemKey: testMem61Gi,
+	}))
+	if err != nil {
+		t.Fatalf("ParseInstanceType CPU-only: %v", err)
 	}
-	if _, err := ParseInstanceType(nil); err == nil {
-		t.Fatal("nil object accepted")
+	if shape.CPU != "16" || shape.Memory != testMem61Gi || shape.GPUs != 0 || shape.GPUModel != "" || shape.RDMA != nil {
+		t.Fatalf("shape = %+v", shape)
 	}
 }
 
-func TestApplyInstanceTypeShape(t *testing.T) {
+func TestParseInstanceTypeRejectsInvalidFields(t *testing.T) {
+	cases := []struct {
+		name string
+		obj  *unstructured.Unstructured
+	}{
+		{"nil", nil},
+		{"missing cpu", flavorObject(map[string]any{testMemKey: testMem64Gi})},
+		{"invalid cpu", flavorObject(map[string]any{testCPUKey: "many", testMemKey: testMem64Gi})},
+		{"invalid memory", flavorObject(map[string]any{testCPUKey: "8", testMemKey: "lots"})},
+		{"negative gpu", flavorObject(map[string]any{testCPUKey: "8", testMemKey: testMem64Gi, testGPUKey: int64(-1)})},
+		{"legacy bool rdma", flavorObject(map[string]any{testCPUKey: "8", testMemKey: testMem64Gi, testRDMAKey: true})},
+		{"invalid rdma mode", flavorObject(map[string]any{
+			testCPUKey: "8", testMemKey: testMem64Gi,
+			testRDMAKey: map[string]any{testModeKey: "Warp", "resources": map[string]any{"rdma/hca": "1"}},
+		})},
+		{"empty rdma resources", flavorObject(map[string]any{
+			testCPUKey: "8", testMemKey: testMem64Gi,
+			testRDMAKey: map[string]any{testModeKey: RDMAModeHostNetwork},
+		})},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := ParseInstanceType(tc.obj); err == nil {
+				t.Fatalf("case %q accepted invalid InstanceType", tc.name)
+			}
+		})
+	}
+}
+
+func TestApplyInstanceTypeShapeDoesNotMutateInputAndOverridesCPUZeroGPU(t *testing.T) {
 	tk := task(4, 1)
+	tk.Spec.GPUType = "old-gpu"
 	tk.Spec.NodeSelector = map[string]string{testPoolKey: "explicit", "zone": "z1"}
 	tk.Spec.Tolerations = []corev1.Toleration{{Key: "maintenance", Operator: corev1.TolerationOpExists}}
 
-	changed := ApplyInstanceTypeShape(tk, InstanceTypeShape{
-		CPU:          64,
-		Memory:       testFlavorMemory,
-		GPUs:         8,
-		GPUType:      testGPUType,
-		RDMA:         true,
-		NodeSelector: map[string]string{testPoolKey: testFlavorPool, "gpu-class": testGPUType},
-		Toleration:   &corev1.Toleration{Key: testGPUKey, Operator: corev1.TolerationOpExists},
+	// Pure CPU flavor (gpu=0) must override the default 1 GPU and clear GPUType,
+	// without mutating the input task.
+	cpuOut := ApplyInstanceTypeShape(tk, InstanceTypeShape{
+		CPU:          "16",
+		Memory:       testMem61Gi,
+		GPUs:         0,
+		NodeSelector: map[string]string{testPoolKey: testFlavorPool, "tier": testCPUKey},
+		Tolerations:  []corev1.Toleration{{Key: "dedicated", Operator: corev1.TolerationOpExists}},
 	})
-	if !changed {
-		t.Fatal("shape application reported no change")
+	if tk.Spec.Resources.GPUsPerWorker != 1 || tk.Spec.GPUType != "old-gpu" {
+		t.Fatalf("input task was mutated: %+v", tk.Spec)
 	}
-	if tk.Spec.Resources.CPU != "64" || tk.Spec.Resources.Memory != testFlavorMemory ||
-		tk.Spec.Resources.GPUsPerWorker != 8 {
-		t.Fatalf("resources = %+v", tk.Spec.Resources)
+	if cpuOut.Spec.Resources.CPU != "16" || cpuOut.Spec.Resources.Memory != testMem61Gi || cpuOut.Spec.Resources.GPUsPerWorker != 0 {
+		t.Fatalf("cpuOut resources = %+v", cpuOut.Spec.Resources)
 	}
-	if tk.Spec.GPUType != testGPUType {
-		t.Fatalf("gpuType = %q", tk.Spec.GPUType)
+	if cpuOut.Spec.GPUType != "" {
+		t.Fatalf("cpuOut gpuType = %q, want empty", cpuOut.Spec.GPUType)
 	}
-	if tk.Spec.RDMA == nil || !*tk.Spec.RDMA {
-		t.Fatalf("rdma = %v, want true", tk.Spec.RDMA)
+	if cpuOut.Spec.NodeSelector[testPoolKey] != "explicit" || cpuOut.Spec.NodeSelector["tier"] != testCPUKey {
+		t.Fatalf("nodeSelector = %v", cpuOut.Spec.NodeSelector)
 	}
-	// Explicit scheduling entries win; flavor-only keys are added.
-	if tk.Spec.NodeSelector[testPoolKey] != "explicit" ||
-		tk.Spec.NodeSelector["gpu-class"] != testGPUType {
-		t.Fatalf("nodeSelector = %v", tk.Spec.NodeSelector)
-	}
-	if len(tk.Spec.Tolerations) != 2 || tk.Spec.Tolerations[0].Key != testGPUKey {
-		t.Fatalf("tolerations = %+v", tk.Spec.Tolerations)
+	if len(cpuOut.Spec.Tolerations) != 2 || cpuOut.Spec.Tolerations[0].Key != "dedicated" {
+		t.Fatalf("tolerations = %+v", cpuOut.Spec.Tolerations)
 	}
 }
 
-func TestApplyInstanceTypeShapeKeepsExplicitRDMA(t *testing.T) {
-	off := false
-	tk := task(2, 1)
-	tk.Spec.RDMA = &off
-	ApplyInstanceTypeShape(tk, InstanceTypeShape{RDMA: true})
-	if tk.Spec.RDMA == nil || *tk.Spec.RDMA {
-		t.Fatalf("rdma = %v, want the explicit false kept", tk.Spec.RDMA)
+func TestInstanceTypeRDMAAndEphemeralStorageRendering(t *testing.T) {
+	flavor := &InstanceTypeShape{
+		CPU:              "125",
+		Memory:           testFlavorMemory,
+		GPUs:             8,
+		GPUModel:         testGPUModel,
+		EphemeralStorage: testEphemeral2Ti,
+		RDMA: &InstanceTypeRDMA{
+			Mode: RDMAModeMultus,
+			Resources: corev1.ResourceList{
+				"rdma/roce_hca": resource.MustParse("2"),
+			},
+			Annotations: map[string]string{
+				"k8s.v1.cni.cncf.io/networks": "roce-net",
+			},
+		},
 	}
-}
 
-func TestApplyInstanceTypeShapeIsIdempotent(t *testing.T) {
-	tk := task(2, 1)
-	shape := InstanceTypeShape{
-		CPU: 32, Memory: "256Gi", GPUs: 4, GPUType: testGPUType,
-		NodeSelector: map[string]string{"pool": "a"},
-		Toleration:   &corev1.Toleration{Key: testGPUKey, Operator: corev1.TolerationOpExists},
+	// Without explicit workspace.scclabs.dev/rdma=true, RDMA stays disabled even
+	// on an 8-GPU multi-node flavor.
+	tkNoRDMA := task(2, 1)
+	tkNoRDMA.Spec.InstanceTypeRef = testFlavorName
+	effNoRDMA := ApplyInstanceTypeShape(tkNoRDMA, *flavor)
+	rtNoRDMA := TrainingRuntime(effNoRDMA, Round{RunID: 1, Round: 1, Flavor: flavor}, Options{})
+	podNoRDMA := rtNoRDMA.Spec.Template.Spec.ReplicatedJobs[0].Template.Spec.Template
+	if podNoRDMA.Spec.HostNetwork {
+		t.Fatalf("unexpected HostNetwork without rdma=true")
 	}
-	if !ApplyInstanceTypeShape(tk, shape) {
-		t.Fatal("first application reported no change")
+	if _, ok := podNoRDMA.Spec.Containers[0].Resources.Limits["rdma/roce_hca"]; ok {
+		t.Fatalf("unexpected RDMA resource without rdma=true")
 	}
-	if ApplyInstanceTypeShape(tk, shape) {
-		t.Fatal("second application reported a change")
+	if q := podNoRDMA.Spec.Containers[0].Resources.Requests[corev1.ResourceEphemeralStorage]; q.String() != testEphemeral2Ti {
+		t.Fatalf("ephemeral-storage = %q, want 2Ti", q.String())
 	}
-	if len(tk.Spec.Tolerations) != 1 {
-		t.Fatalf("tolerations = %+v, want the flavor entry once", tk.Spec.Tolerations)
+
+	// With workspace.scclabs.dev/rdma=true, Multus RDMA resources + annotations
+	// are injected without enabling hostNetwork.
+	tkRDMA := task(2, 1)
+	tkRDMA.Spec.InstanceTypeRef = testFlavorName
+	tkRDMA.Labels = map[string]string{LabelRDMA: "true"}
+	effRDMA := ApplyInstanceTypeShape(tkRDMA, *flavor)
+	rtRDMA := TrainingRuntime(effRDMA, Round{RunID: 1, Round: 1, Flavor: flavor}, Options{})
+	podRDMA := rtRDMA.Spec.Template.Spec.ReplicatedJobs[0].Template.Spec.Template
+	if podRDMA.Spec.HostNetwork {
+		t.Fatalf("Multus mode must not enable HostNetwork")
+	}
+	if q := podRDMA.Spec.Containers[0].Resources.Limits["rdma/roce_hca"]; q.Value() != 2 {
+		t.Fatalf("rdma resource = %q, want 2", q.String())
+	}
+	if podRDMA.Annotations["k8s.v1.cni.cncf.io/networks"] != "roce-net" {
+		t.Fatalf("pod annotations = %+v", podRDMA.Annotations)
+	}
+	if podRDMA.Spec.NodeSelector[LabelRDMA] != "true" {
+		t.Fatalf("nodeSelector = %+v, want rdma=true", podRDMA.Spec.NodeSelector)
 	}
 }
 
@@ -147,17 +227,9 @@ func TestInstanceTypeRefLabelsWorkers(t *testing.T) {
 	tk := task(2, 4)
 	tk.Spec.InstanceTypeRef = testFlavorName
 	round := Round{RunID: 1, Round: 1}
-
 	rt := TrainingRuntime(tk, round, Options{})
 	podMeta := rt.Spec.Template.Spec.ReplicatedJobs[0].Template.Spec.Template.ObjectMeta
 	if rt.Labels[LabelInstanceType] != testFlavorName || podMeta.Labels[LabelInstanceType] != testFlavorName {
-		t.Fatalf("labels = %v / %v", rt.Labels, podMeta.Labels)
-	}
-
-	// An explicit spec.instanceType still wins over the reference.
-	tk.Spec.InstanceType = "gpu.h100.4x"
-	rt = TrainingRuntime(tk, round, Options{})
-	if rt.Labels[LabelInstanceType] != "gpu.h100.4x" {
-		t.Fatalf("labels = %v", rt.Labels)
+		t.Fatalf("labels = rt:%v pod:%v", rt.Labels, podMeta.Labels)
 	}
 }

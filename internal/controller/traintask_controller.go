@@ -127,6 +127,7 @@ type TrainTaskReconciler struct {
 // +kubebuilder:rbac:groups=trainer.kubeflow.org,resources=trainjobs/status,verbs=get;list;watch
 // +kubebuilder:rbac:groups=trainer.kubeflow.org,resources=trainingruntimes,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=jobset.x-k8s.io,resources=jobsets,verbs=get;list;watch
+// +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=nodes,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
@@ -238,20 +239,21 @@ func (r *TrainTaskReconciler) reconcile(ctx context.Context, task *trainjobv1alp
 		return r.maybeCleanupTTL(ctx, task, now), nil
 	}
 
-	// The flavor seeds worker shape, scheduling and metering in memory only.
-	// spec.instanceTypeRef is frozen for the life of a run, so a broken
-	// reference only happens at creation, on re-run, or when the flavor is
-	// removed; holding here keeps the task from rendering the wrong hardware
-	// and resumes as soon as the reference resolves.
-	if err := r.resolveInstanceType(ctx, task); err != nil {
+	// The flavor seeds worker shape, scheduling and metering in an effective
+	// copy only, keeping task.Spec untouched. spec.instanceTypeRef is frozen
+	// for the life of a run, so a broken reference only happens at creation,
+	// on re-run, or when the flavor is removed; holding here keeps the task
+	// from rendering the wrong hardware and resumes as soon as it resolves.
+	effective, flavor, err := r.resolveInstanceType(ctx, task)
+	if err != nil {
 		r.markInstanceTypeFailed(task, err)
 		return ctrl.Result{}, nil
 	}
 
-	// Model caches resolve to read-only PVC mounts on the in-memory spec, so a
+	// Model caches resolve to read-only PVC mounts on the effective copy, so a
 	// cache that is still warming holds the task instead of starting workers
 	// without their model.
-	if !r.resolveModelMounts(ctx, task) {
+	if !r.resolveModelMounts(ctx, task, effective) {
 		return ctrl.Result{}, nil
 	}
 
@@ -260,6 +262,7 @@ func (r *TrainTaskReconciler) reconcile(ctx context.Context, task *trainjobv1alp
 		Round:         max(task.Status.Round, 1),
 		RestartCount:  task.Status.RestartCount,
 		ExcludedNodes: task.Status.ExcludedNodes,
+		Flavor:        flavor,
 	}
 	task.Status.Round = round.Round
 	task.Status.RunID = task.Spec.RunID
@@ -281,7 +284,7 @@ func (r *TrainTaskReconciler) reconcile(ctx context.Context, task *trainjobv1alp
 	}
 
 	var tj trainerv1alpha1.TrainJob
-	err := r.Get(ctx, types.NamespacedName{Namespace: task.Namespace, Name: render.Names(task.Name, round)}, &tj)
+	err = r.Get(ctx, types.NamespacedName{Namespace: task.Namespace, Name: render.Names(task.Name, round)}, &tj)
 	switch {
 	case apierrors.IsNotFound(err):
 		// A round we started whose TrainJob vanished was removed by the platform
@@ -305,7 +308,7 @@ func (r *TrainTaskReconciler) reconcile(ctx context.Context, task *trainjobv1alp
 				fmt.Sprintf("round %d name still held by leftover objects", round.Round))
 			return ctrl.Result{RequeueAfter: time.Second}, nil
 		}
-		return r.startOrQueue(ctx, task, round, now, delta)
+		return r.startOrQueue(ctx, task, effective, round, now, delta)
 	case err != nil:
 		return ctrl.Result{}, err
 	}
@@ -385,7 +388,7 @@ func (r *TrainTaskReconciler) roundNameAvailable(ctx context.Context,
 
 // startOrQueue creates the round's TrainJob and leaves the task Queued until
 // Kueue admits it.
-func (r *TrainTaskReconciler) startOrQueue(ctx context.Context, task *trainjobv1alpha1.TrainTask,
+func (r *TrainTaskReconciler) startOrQueue(ctx context.Context, task, effective *trainjobv1alpha1.TrainTask,
 	round render.Round, now time.Time, delta *roundMetricDelta) (ctrl.Result, error) {
 	if task.Status.QueuedSince == nil {
 		task.Status.QueuedSince = timePtr(now)
@@ -397,7 +400,7 @@ func (r *TrainTaskReconciler) startOrQueue(ctx context.Context, task *trainjobv1
 	// The TrainJob is created suspended when a queue is configured (or a cluster
 	// webhook may suspend it on admission). Inspect the created TrainJob so we
 	// enter Queued whenever Spec.Suspend is true after admission.
-	tj, err := r.startRound(ctx, task, round)
+	tj, err := r.startRound(ctx, task, effective, round)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -458,10 +461,10 @@ func (r *TrainTaskReconciler) queueExpired(task *trainjobv1alpha1.TrainTask,
 }
 
 // startRound renders the runtime and TrainJob for the round and creates them.
-func (r *TrainTaskReconciler) startRound(ctx context.Context, task *trainjobv1alpha1.TrainTask, round render.Round) (*trainerv1alpha1.TrainJob, error) {
+func (r *TrainTaskReconciler) startRound(ctx context.Context, task, effective *trainjobv1alpha1.TrainTask, round render.Round) (*trainerv1alpha1.TrainJob, error) {
 	opts := r.renderOptions()
 
-	rt := render.TrainingRuntime(task, round, opts)
+	rt := render.TrainingRuntime(effective, round, opts)
 	if err := controllerutil.SetControllerReference(task, rt, r.Scheme); err != nil {
 		return nil, err
 	}
@@ -478,7 +481,7 @@ func (r *TrainTaskReconciler) startRound(ctx context.Context, task *trainjobv1al
 		}
 	}
 
-	tj := render.TrainJob(task, round, opts)
+	tj := render.TrainJob(effective, round, opts)
 	if err := controllerutil.SetControllerReference(task, tj, r.Scheme); err != nil {
 		return nil, err
 	}
@@ -969,10 +972,17 @@ func (r *TrainTaskReconciler) markRunning(task *trainjobv1alpha1.TrainTask, pods
 		Round:         task.Status.Round,
 		StartedAt:     timePtr(now),
 		Workers:       task.Spec.Workers,
-		GPUsPerWorker: task.Spec.Resources.GPUsPerWorker,
+		GPUsPerWorker: effectiveGPUsPerWorker(task),
 	})
 	r.setCondition(task, ConditionWorkersReady, metav1.ConditionTrue, "AllRunning", "all workers are running")
 	_ = pods
+}
+
+func effectiveGPUsPerWorker(task *trainjobv1alpha1.TrainTask) int32 {
+	if task.Status.Resources != nil {
+		return task.Status.Resources.GPUsPerWorker
+	}
+	return task.Spec.Resources.GPUsPerWorker
 }
 
 // openSegmentFromPods meters a round the operator never saw as Running. The
@@ -1005,7 +1015,7 @@ func (r *TrainTaskReconciler) openSegmentFromPods(task *trainjobv1alpha1.TrainTa
 		Round:         task.Status.Round,
 		StartedAt:     timePtr(start),
 		Workers:       task.Spec.Workers,
-		GPUsPerWorker: task.Spec.Resources.GPUsPerWorker,
+		GPUsPerWorker: effectiveGPUsPerWorker(task),
 	})
 }
 

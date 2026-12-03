@@ -35,35 +35,45 @@ import (
 // ConditionInstanceTypeReady reports whether spec.instanceTypeRef resolved.
 const ConditionInstanceTypeReady = "InstanceTypeReady"
 
-// resolveInstanceType seeds the worker shape and scheduling from
-// spec.instanceTypeRef. The spec is mutated in memory only: the stored object
-// keeps the user's bytes, and status.instanceType records the applied flavor.
-func (r *TrainTaskReconciler) resolveInstanceType(ctx context.Context, task *trainjobv1alpha1.TrainTask) error {
+// resolveInstanceType resolves spec.instanceTypeRef into an immutable
+// effective copy of task without mutating task.Spec. It records the resolved
+// flavor name and effective compute shape in task.Status.
+func (r *TrainTaskReconciler) resolveInstanceType(
+	ctx context.Context,
+	task *trainjobv1alpha1.TrainTask,
+) (*trainjobv1alpha1.TrainTask, *render.InstanceTypeShape, error) {
 	ref := strings.TrimSpace(task.Spec.InstanceTypeRef)
 	if ref == "" {
 		task.Status.InstanceType = ""
+		task.Status.Resources = task.Spec.Resources.DeepCopy()
+		task.Status.GPUType = task.Spec.GPUType
 		meta.RemoveStatusCondition(&task.Status.Conditions, ConditionInstanceTypeReady)
-		return nil
+		return task.DeepCopy(), nil, nil
 	}
 	obj := &unstructured.Unstructured{}
 	obj.SetGroupVersionKind(render.InstanceTypeGVK)
 	err := r.Get(ctx, types.NamespacedName{Name: ref}, obj)
 	if meta.IsNoMatchError(err) {
-		return fmt.Errorf("InstanceType API (workspace.scclabs.dev/v1alpha1) is not installed; "+
+		return nil, nil, fmt.Errorf("InstanceType API (workspace.scclabs.dev/v1alpha1) is not installed; "+
 			"install the workspace operator or clear spec.instanceTypeRef for %s", ref)
 	}
 	if err != nil {
-		return fmt.Errorf("read InstanceType %s: %w", ref, err)
+		return nil, nil, fmt.Errorf("read InstanceType %s: %w", ref, err)
 	}
 	shape, err := render.ParseInstanceType(obj)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
-	render.ApplyInstanceTypeShape(task, shape)
+	if err := render.ValidateFlavorRDMA(task, &shape); err != nil {
+		return nil, nil, err
+	}
+	effective := render.ApplyInstanceTypeShape(task, shape)
 	task.Status.InstanceType = ref
+	task.Status.Resources = effective.Spec.Resources.DeepCopy()
+	task.Status.GPUType = effective.Spec.GPUType
 	r.setCondition(task, ConditionInstanceTypeReady, metav1.ConditionTrue,
 		"InstanceTypeResolved", "InstanceType "+ref+" applied")
-	return nil
+	return effective, &shape, nil
 }
 
 // markInstanceTypeFailed records an unresolvable reference so the task stalls

@@ -229,17 +229,12 @@ spec:
                   binary (e.g. nccl-tests).
                 minLength: 1
                 type: string
-              instanceType:
-                description: InstanceType sets workspace.scclabs.dev/instance-type
-                  on child TrainTasks.
-                maxLength: 63
-                type: string
               instanceTypeRef:
                 description: |-
                   InstanceTypeRef names a cluster-scoped workspace.scclabs.dev/v1alpha1
                   InstanceType flavor for every benchmark worker. Child TrainTasks resolve
                   it natively (the flavor wins for resources and gpuType), so Resources and
-                  GPUType may stay empty. InstanceType remains the label-only hint.
+                  GPUType may stay empty.
                 maxLength: 63
                 type: string
               queueName:
