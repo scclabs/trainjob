@@ -69,21 +69,33 @@ sync-workspace-crd: ## Copy the upstream workspace InstanceType CRD into test/co
 	cp "$(WORKSPACE_REPO)/config/crd/bases/workspace.scclabs.dev_instancetypes.yaml" test/contract/testdata/workspace.scclabs.dev_instancetypes.yaml
 
 CHART_DIR ?= charts/trainjob
+NODEHEALTH_CHART_DIR ?= charts/nodehealth
 CHART_VERSION ?= 0.1.0
 
 .PHONY: helm-lint
-helm-lint: ## Lint and render the Helm chart.
+helm-lint: ## Lint and render the Helm charts.
 	helm lint $(CHART_DIR)
 	helm template trainjob $(CHART_DIR) --namespace trainjob-system >/dev/null
+	helm lint $(NODEHEALTH_CHART_DIR)
+	helm template nodehealth $(NODEHEALTH_CHART_DIR) --namespace nodehealth-system >/dev/null
 
 .PHONY: helm-package
-helm-package: helm-lint ## Package the chart into dist/.
+helm-package: helm-lint ## Package the trainjob chart into dist/.
 	mkdir -p dist
 	helm package $(CHART_DIR) --version $(CHART_VERSION) --app-version $(VERSION) --destination dist
 
 .PHONY: helm-push
-helm-push: helm-package ## Push the packaged chart to GHCR (oci://ghcr.io/scclabs/charts).
+helm-push: helm-package ## Push the packaged trainjob chart to GHCR (oci://ghcr.io/scclabs/charts).
 	helm push dist/trainjob-$(CHART_VERSION).tgz oci://ghcr.io/scclabs/charts
+
+.PHONY: helm-package-nodehealth
+helm-package-nodehealth: helm-lint ## Package the nodehealth chart into dist/.
+	mkdir -p dist
+	helm package $(NODEHEALTH_CHART_DIR) --version $(CHART_VERSION) --app-version $(VERSION) --destination dist
+
+.PHONY: helm-push-nodehealth
+helm-push-nodehealth: helm-package-nodehealth ## Push the packaged nodehealth chart to GHCR (oci://ghcr.io/scclabs/charts).
+	helm push dist/nodehealth-$(CHART_VERSION).tgz oci://ghcr.io/scclabs/charts
 
 .PHONY: vet
 vet: ## Run go vet against code.
@@ -124,8 +136,9 @@ lint-config: golangci-lint ## Verify golangci-lint linter configuration
 ##@ Build
 
 .PHONY: build
-build: manifests generate fmt vet ## Build manager binary.
+build: manifests generate fmt vet ## Build manager binaries.
 	go build -o bin/manager cmd/main.go
+	go build -o bin/nodehealth cmd/nodehealth/main.go
 
 .PHONY: run
 run: manifests generate fmt vet ## Run a controller from your host.
@@ -157,6 +170,13 @@ docker-buildx: ## Build and push docker image for the manager for cross-platform
 	$(CONTAINER_TOOL) buildx use trainjob-builder
 	$(CONTAINER_TOOL) buildx build --push --platform=$(PLATFORMS) $(if $(BASE_IMAGE),--build-arg BASE_IMAGE=$(BASE_IMAGE)) --tag ${IMG} .
 	- $(CONTAINER_TOOL) buildx rm trainjob-builder
+
+.PHONY: docker-buildx-nodehealth
+docker-buildx-nodehealth: ## Build and push cross-platform docker image for nodehealth
+	- $(CONTAINER_TOOL) buildx create --name nodehealth-builder
+	$(CONTAINER_TOOL) buildx use nodehealth-builder
+	$(CONTAINER_TOOL) buildx build --push --platform=$(PLATFORMS) $(if $(BASE_IMAGE),--build-arg BASE_IMAGE=$(BASE_IMAGE)) -f Dockerfile.nodehealth --tag ${IMG} .
+	- $(CONTAINER_TOOL) buildx rm nodehealth-builder
 
 .PHONY: build-installer
 build-installer: manifests generate kustomize ## Generate a consolidated YAML with CRDs and deployment.

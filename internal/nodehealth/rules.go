@@ -39,6 +39,18 @@ const (
 	// ReportLabel links a diagnostic batch Job and its Pod back to the owning NodeReport.
 	ReportLabel = "nodehealth.scclabs.dev/report"
 
+	// NodeLabel identifies the target Node of a diagnostic batch Job for per-node deduplication.
+	NodeLabel = "nodehealth.scclabs.dev/node"
+
+	// ManagedByLabel scopes the controller-runtime cache for diagnostic Jobs and Pods.
+	ManagedByLabel = "nodehealth.scclabs.dev/managed-by"
+
+	// ManagedByValue is the value of ManagedByLabel on controller-owned diagnostic objects.
+	ManagedByValue = "nodehealth-controller"
+
+	// ReportFinalizer ensures suspected taints are cleaned up if an active report is deleted.
+	ReportFinalizer = "nodehealth.scclabs.dev/finalizer"
+
 	// TaintValueTrue is the default value written to quarantine taints.
 	TaintValueTrue = "true"
 )
@@ -162,7 +174,9 @@ func (b QuarantineBudget) CanQuarantine(ctx context.Context, c client.Reader, ta
 	if pct <= 0 {
 		pct = 5
 	}
-	allowed := max((total*pct)/100, b.MinAllowed)
+	// Ceiling division ensures a non-zero percentage always permits at least 1
+	// node in a non-empty pool even when MinAllowed is 0.
+	allowed := max((total*pct+99)/100, b.MinAllowed)
 	if quarantined >= allowed {
 		return false, fmt.Sprintf("quarantine budget reached: %d/%d pool nodes already quarantined (limit %d, %d%%)",
 			quarantined, total, allowed, pct), nil

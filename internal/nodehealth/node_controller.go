@@ -80,7 +80,7 @@ func (r *NodeConditionReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		if !ok {
 			logger.Info("Skipping node quarantine due to budget", "node", node.Name, "reason", reason)
 			r.event(&node, corev1.EventTypeWarning, "QuarantineBlockedByBudget", reason)
-			return ctrl.Result{}, nil
+			return ctrl.Result{RequeueAfter: budgetRetryRequeue}, nil
 		}
 		orig := node.DeepCopy()
 		if EnsureTaint(&node, taintKey, TaintValueTrue) {
