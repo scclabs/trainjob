@@ -23,6 +23,6 @@ Notes:
     namespace (see examples/kueue/queues.yaml). Without Kueue, tasks are not
     queued against quota and start directly.
   - Stop / continue / rerun a task with
-    kubectl annotate traintask <name> trainjob.scclabs.dev/action=stop=$(date +%s)
-    kubectl annotate traintask <name> trainjob.scclabs.dev/action=continue=$(date +%s)
-    kubectl annotate traintask <name> trainjob.scclabs.dev/action=rerun=$(date +%s)
+    kubectl annotate --overwrite traintask <name> trainjob.scclabs.dev/action=stop=$(date +%s)
+    kubectl annotate --overwrite traintask <name> trainjob.scclabs.dev/action=continue=$(date +%s)
+    kubectl annotate --overwrite traintask <name> trainjob.scclabs.dev/action=rerun=$(date +%s)
