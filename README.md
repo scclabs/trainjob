@@ -117,9 +117,9 @@ spec:
 ### 停止、继续、重跑与检查点
 
 ```bash
-kubectl -n trainjob-demo annotate traintask hello trainjob.scclabs.dev/action=stop=$(date +%s)
-kubectl -n trainjob-demo annotate traintask hello trainjob.scclabs.dev/action=continue=$(date +%s)
-kubectl -n trainjob-demo annotate traintask hello trainjob.scclabs.dev/action=rerun=$(date +%s)
+kubectl -n trainjob-demo annotate --overwrite traintask hello trainjob.scclabs.dev/action=stop=$(date +%s)
+kubectl -n trainjob-demo annotate --overwrite traintask hello trainjob.scclabs.dev/action=continue=$(date +%s)
+kubectl -n trainjob-demo annotate --overwrite traintask hello trainjob.scclabs.dev/action=rerun=$(date +%s)
 # 或直接通过 spec.suspend 控制启停：
 kubectl -n trainjob-demo patch traintask hello --type=merge -p '{"spec":{"suspend":true}}'
 ```
