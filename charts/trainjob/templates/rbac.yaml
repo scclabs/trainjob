@@ -59,7 +59,6 @@ rules:
     - nodereports
     verbs:
     - create
-    - get
   - apiGroups:
     - trainer.kubeflow.org
     resources:
@@ -70,8 +69,6 @@ rules:
     - delete
     - get
     - list
-    - patch
-    - update
     - watch
   - apiGroups:
     - trainer.kubeflow.org
@@ -79,21 +76,14 @@ rules:
     - trainjobs/status
     verbs:
     - get
-    - list
-    - watch
   - apiGroups:
     - trainjob.scclabs.dev
     resources:
     - benchmarksuites
     - traintaskgroups
-    - traintasks
     verbs:
-    - create
-    - delete
     - get
     - list
-    - patch
-    - update
     - watch
   - apiGroups:
     - trainjob.scclabs.dev
@@ -113,6 +103,17 @@ rules:
     - get
     - patch
     - update
+  - apiGroups:
+    - trainjob.scclabs.dev
+    resources:
+    - traintasks
+    verbs:
+    - create
+    - delete
+    - get
+    - list
+    - update
+    - watch
   - apiGroups:
     - workspace.scclabs.dev
     resources:

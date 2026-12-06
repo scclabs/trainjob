@@ -145,7 +145,7 @@ func TestEqualGroupStatus(t *testing.T) {
 	withCond := func(f func(c *metav1.Condition)) *trainjobv1alpha1.TrainTaskGroupStatus {
 		return mutate(func(s *trainjobv1alpha1.TrainTaskGroupStatus) {
 			c := metav1.Condition{
-				Type: condGroupReady, Status: metav1.ConditionTrue, Reason: "Running",
+				Type: condGroupReady, Status: metav1.ConditionTrue, Reason: testRunningPhase,
 				Message: "Group tasks synchronized", ObservedGeneration: 2,
 			}
 			f(&c)

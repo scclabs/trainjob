@@ -32,11 +32,23 @@ controller:
   sharedMemoryRatio: 0.5
   # ServiceAccount for worker pods; empty uses the namespace default.
   workerServiceAccount: ""
-  # Kueue LocalQueue that admits tasks which do not set spec.queueName.
+  # Kueue LocalQueue that admits tasks without the kueue.x-k8s.io/queue-name label.
   # The LocalQueue and its ClusterQueue are created by the cluster admin, not by
   # this chart. Empty means tasks are not queued through Kueue and their
   # TrainJobs start unsuspended.
   defaultQueueName: ""
+  # When true and defaultQueueName is set, reject kueue.x-k8s.io/queue-name=none opt-out.
+  enforceDefaultQueue: false
+  # Allow worker pods to enable hostNetwork when RDMA mode is HostNetwork.
+  # Set to false on multi-tenant clusters that forbid host networking.
+  allowHostNetwork: true
+  # Drop all container capabilities (preserving IPC_LOCK when RDMA is enabled) and
+  # set allowPrivilegeEscalation=false on worker containers. Set to false for
+  # legacy root ML images needing chown/chmod/sshd/MPI escalation.
+  strictWorkerSecurity: true
+  # Comma-separated namespaces permitted for cross-namespace ModelCache mounts.
+  # Empty restricts spec.modelMounts to the TrainTask's own namespace.
+  allowedModelNamespaces: ""
   # Extended resource name and count per worker when RDMA is enabled.
   rdmaResourceName: rdma/hca
   rdmaPerWorker: 1
@@ -54,6 +66,12 @@ controller:
   unhealthyNodeTaints: ""
   # Submit Suspected NodeReports to nodehealth.scclabs.dev on grey faults / user worker reports.
   enableNodeReporting: true
+  # Kubernetes API client rate limits and per-controller concurrency.
+  kubeAPIQPS: 50
+  kubeAPIBurst: 100
+  concurrentTrainTaskReconciles: 16
+  concurrentGroupReconciles: 4
+  concurrentBenchmarkReconciles: 2
   extraArgs: []
 
 # Read-only dashboard served by the manager itself over plain HTTP.
@@ -83,7 +101,7 @@ webhook:
       # group: cert-manager.io
 
 crds:
-  # Install the TrainTask CRD with the release (upgraded on `helm upgrade`).
+  # Install the TrainJob CRDs (TrainTask, TrainTaskGroup, BenchmarkSuite) with the release (upgraded on `helm upgrade`).
   install: true
   keep: true
 

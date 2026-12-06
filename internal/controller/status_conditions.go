@@ -17,22 +17,23 @@ limitations under the License.
 package controller
 
 import (
-	"slices"
-
-	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// equalConditions compares condition content, ignoring LastTransitionTime churn.
+// equalConditions compares condition content without allocations, ignoring LastTransitionTime churn.
 func equalConditions(a, b []metav1.Condition) bool {
 	if len(a) != len(b) {
 		return false
 	}
-	ac := slices.Clone(a)
-	bc := slices.Clone(b)
-	for i := range ac {
-		ac[i].LastTransitionTime = metav1.Time{}
-		bc[i].LastTransitionTime = metav1.Time{}
+	for i := range a {
+		ca, cb := &a[i], &b[i]
+		if ca.Type != cb.Type ||
+			ca.Status != cb.Status ||
+			ca.Reason != cb.Reason ||
+			ca.Message != cb.Message ||
+			ca.ObservedGeneration != cb.ObservedGeneration {
+			return false
+		}
 	}
-	return equality.Semantic.DeepEqual(ac, bc)
+	return true
 }

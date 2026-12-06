@@ -26,7 +26,6 @@ import (
 	"io/fs"
 	"net/http"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -39,10 +38,13 @@ import (
 //go:embed static
 var static embed.FS
 
+var emptyStringSlice = []string{}
+
 // Config customizes dashboard rendering options.
 type Config struct {
-	DefaultQueueName string
-	Now              func() time.Time
+	DefaultQueueName    string
+	EnforceDefaultQueue bool
+	Now                 func() time.Time
 }
 
 // Handler returns the dashboard mux with default config.
@@ -58,23 +60,53 @@ func HandlerWithConfig(c client.Reader, cfg Config) http.Handler {
 	if err != nil {
 		panic(err)
 	}
-	mux.Handle("/", http.FileServer(http.FS(content)))
-	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
+	fileSrv := http.FileServer(http.FS(content))
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if !requireReadMethod(w, r) {
+			return
+		}
+		setSecurityHeaders(w)
+		fileSrv.ServeHTTP(w, r)
+	})
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
+		if !requireReadMethod(w, r) {
+			return
+		}
+		setSecurityHeaders(w)
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
 	})
 	mux.HandleFunc("/api/tasks", func(w http.ResponseWriter, r *http.Request) {
+		if !requireReadMethod(w, r) {
+			return
+		}
 		writeTasks(w, r, c, cfg)
 	})
 	return mux
 }
 
+func requireReadMethod(w http.ResponseWriter, r *http.Request) bool {
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		return true
+	}
+	w.Header().Set("Allow", "GET, HEAD")
+	http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	return false
+}
+
+func setSecurityHeaders(w http.ResponseWriter) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+}
+
 // Server is a manager.Runnable that serves the dashboard on a plain HTTP listener.
 type Server struct {
-	Addr             string
-	Reader           client.Reader
-	DefaultQueueName string
-	Log              logr.Logger
+	Addr                string
+	Reader              client.Reader
+	DefaultQueueName    string
+	EnforceDefaultQueue bool
+	Log                 logr.Logger
 }
 
 // NeedLeaderElection reports false: every replica may serve the read-only view.
@@ -83,8 +115,11 @@ func (*Server) NeedLeaderElection() bool { return false }
 // Start implements manager.Runnable.
 func (s *Server) Start(ctx context.Context) error {
 	srv := &http.Server{
-		Addr:              s.Addr,
-		Handler:           HandlerWithConfig(s.Reader, Config{DefaultQueueName: s.DefaultQueueName}),
+		Addr: s.Addr,
+		Handler: HandlerWithConfig(s.Reader, Config{
+			DefaultQueueName:    s.DefaultQueueName,
+			EnforceDefaultQueue: s.EnforceDefaultQueue,
+		}),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	errCh := make(chan error, 1)
@@ -138,28 +173,52 @@ type taskView struct {
 	LastSegmentEnd    string   `json:"lastSegmentEndReason,omitempty"`
 }
 
+type tasksResponse struct {
+	GeneratedAt string     `json:"generatedAt"`
+	Tasks       []taskView `json:"tasks"`
+}
+
 func writeTasks(w http.ResponseWriter, r *http.Request, c client.Reader, cfg Config) {
 	var list trainjobv1alpha1.TrainTaskList
 	if err := c.List(r.Context(), &list); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(w, "failed to list tasks", http.StatusInternalServerError)
 		return
 	}
 	now := time.Now()
 	if cfg.Now != nil {
 		now = cfg.Now()
 	}
-	renderOpts := render.Options{DefaultQueueName: cfg.DefaultQueueName}
-	views := make([]taskView, 0, len(list.Items))
-	for i := range list.Items {
-		t := &list.Items[i]
-		nodes := []string{}
+
+	// Sort lightweight indices by CreationTimestamp descending before building views
+	// so large clusters avoid copying taskView structs or pre-formatting strings for sort.
+	order := make([]int, len(list.Items))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortFunc(order, func(a, b int) int {
+		return list.Items[b].CreationTimestamp.Compare(list.Items[a].CreationTimestamp.Time)
+	})
+
+	renderOpts := render.Options{
+		DefaultQueueName:    cfg.DefaultQueueName,
+		EnforceDefaultQueue: cfg.EnforceDefaultQueue,
+	}
+	views := make([]taskView, len(order))
+	for outIdx, itemIdx := range order {
+		t := &list.Items[itemIdx]
+		nodes := emptyStringSlice
 		ready := 0
-		for _, wp := range t.Status.Workers {
-			if wp.Node != "" {
-				nodes = append(nodes, wp.Node)
-			}
-			if wp.Ready {
-				ready++
+		if len(t.Status.Workers) > 0 {
+			for _, wp := range t.Status.Workers {
+				if wp.Node != "" {
+					if len(nodes) == 0 {
+						nodes = make([]string, 0, len(t.Status.Workers))
+					}
+					nodes = append(nodes, wp.Node)
+				}
+				if wp.Ready {
+					ready++
+				}
 			}
 		}
 		gpusPerWorker := t.Spec.Resources.GPUsPerWorker
@@ -171,7 +230,6 @@ func writeTasks(w http.ResponseWriter, r *http.Request, c client.Reader, cfg Con
 			gpuType = t.Status.GPUType
 		}
 		meteredSec, meteredGPUSec := t.Status.LiveMeteredTotals(now)
-		queueName := render.QueueName(t, renderOpts)
 		v := taskView{
 			Name:              t.Name,
 			Namespace:         t.Namespace,
@@ -179,7 +237,7 @@ func writeTasks(w http.ResponseWriter, r *http.Request, c client.Reader, cfg Con
 			Reason:            t.Status.Reason,
 			Message:           t.Status.Message,
 			Suspend:           t.Spec.Suspend,
-			QueueName:         queueName,
+			QueueName:         render.QueueName(t, renderOpts),
 			RunID:             t.Spec.RunID,
 			Round:             t.Status.Round,
 			RestartCount:      t.Status.RestartCount,
@@ -210,16 +268,14 @@ func writeTasks(w http.ResponseWriter, r *http.Request, c client.Reader, cfg Con
 		if n := len(t.Status.Segments); n > 0 {
 			v.LastSegmentEnd = t.Status.Segments[n-1].EndReason
 		}
-		views = append(views, v)
+		views[outIdx] = v
 	}
-	slices.SortFunc(views, func(a, b taskView) int { return strings.Compare(b.CreatedAt, a.CreatedAt) })
 
+	setSecurityHeaders(w)
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	enc := json.NewEncoder(w)
-	enc.SetIndent("", "  ")
-	_ = enc.Encode(map[string]any{
-		"generatedAt": now.UTC().Format(time.RFC3339),
-		"tasks":       views,
+	_ = json.NewEncoder(w).Encode(tasksResponse{
+		GeneratedAt: now.UTC().Format(time.RFC3339),
+		Tasks:       views,
 	})
 }

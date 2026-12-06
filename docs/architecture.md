@@ -31,7 +31,7 @@ Operator 为每一轮运行渲染独立的 `TrainingRuntime`（不复用外部�
 | 停止 / 继续 / 重跑 / 人工摘除 | `spec.suspend` 或注解 `trainjob.scclabs.dev/action=stop\|continue\|rerun=<id>` 及 `report-worker=<idx>:<id>` / `report-node=<node>:<id>`（单一水位 `status.appliedAction`） |
 | `/dev/shm` 与自动 RoCE RDMA | `/dev/shm` 默认按内存上限 50% 挂载；`workers > 1` 且每 worker ≥8 卡时自动启用 `hostNetwork` + `rdma/hca`（可由 `spec.rdma` 覆盖） |
 | 机型目录复用（`instanceTypeRef`） | 引用 `workspace.scclabs.dev/v1alpha1` 的集群级 `InstanceType`，在内存中展开规格与调度约束，`status.instanceType` 回写生效机型 |
-| 模型缓存直挂（`modelMounts`） | 引用 `modelhub.scclabs.dev/v1alpha1` 的 `ModelCache`（含跨命名空间），解析 `status.mountSpec`（回退 `spec.sharedFilesystem.pvcName`）为只读 worker 挂载 |
+| 模型缓存直挂（`modelMounts`） | 引用 `modelhub.scclabs.dev/v1alpha1` 的 `ModelCache`，解析 `status.mountSpec`（回退 `spec.sharedFilesystem.pvcName`）为只读 worker 挂载；默认仅限同命名空间，可通过 `--allowed-model-namespaces` 放行指定跨命名空间挂载 |
 | 批量实验（`TrainTaskGroup`） | 支持显式 `members` 或 `Grid` / `Random` 超参 `sweep`（上限 256 组）、`maxParallelism` 并发限流与 `suspend` |
 | 扩展基准测试（`BenchmarkSuite`） | 复用 `spec.template`（`TrainTaskSpec`）按 `workerCounts` 顺序创建 `TrainTask`，解析 `nccl-tests` / JSON 指标并计算扩展效率 |
 | 只读看板与指标 | 内嵌看板 `/`、`/api/tasks`、`/healthz`，以及 Prometheus 指标（`trainjob_tasks`、`trainjob_active_gpus` 等） |

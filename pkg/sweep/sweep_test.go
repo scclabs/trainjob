@@ -26,8 +26,9 @@ import (
 )
 
 const (
-	testImage = "pytorch/pytorch:2.4.0"
-	lrLow     = "1e-4"
+	testImage    = "pytorch/pytorch:2.4.0"
+	testTrainCmd = "python train.py"
+	lrLow        = "1e-4"
 )
 
 func TestExpandGridSweepAndTemplateEnv(t *testing.T) {
@@ -38,7 +39,7 @@ func TestExpandGridSweepAndTemplateEnv(t *testing.T) {
 		Spec: trainjobv1alpha1.TrainTaskGroupSpec{
 			Template: trainjobv1alpha1.TrainTaskSpec{
 				Image:           testImage,
-				Command:         []string{"python train.py"},
+				Command:         []string{testTrainCmd},
 				Workers:         2,
 				InstanceTypeRef: "gpu.h100.8x",
 			},

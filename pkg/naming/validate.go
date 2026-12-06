@@ -1,0 +1,137 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package naming
+
+import (
+	"fmt"
+	"strings"
+)
+
+var reservedEnvNames = map[string]bool{
+	"TASK_ID":       true,
+	"RUN_ID":        true,
+	"RESTART_COUNT": true,
+	"NNODES":        true,
+	"NODE_RANK":     true,
+	"MASTER_ADDR":   true,
+	"MASTER_PORT":   true,
+}
+
+// IsReservedEnv reports whether name is injected by the platform or Trainer
+// and must not be overridden by user env specs.
+func IsReservedEnv(name string) bool {
+	return reservedEnvNames[name] || strings.HasPrefix(name, "PET_")
+}
+
+// ValidateEnvName checks that name is a valid, non-reserved environment variable identifier.
+func ValidateEnvName(name string) error {
+	if len(name) == 0 {
+		return fmt.Errorf("env name is required")
+	}
+	if len(name) > 128 {
+		return fmt.Errorf("env name %q exceeds 128 characters", name)
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
+		isDigit := c >= '0' && c <= '9'
+		if i == 0 && !isAlpha {
+			return fmt.Errorf("env name %q must match [A-Za-z_][A-Za-z0-9_]*", name)
+		}
+		if !isAlpha && !isDigit {
+			return fmt.Errorf("env name %q must match [A-Za-z_][A-Za-z0-9_]*", name)
+		}
+	}
+	if IsReservedEnv(name) {
+		return fmt.Errorf("env name %q is reserved by the platform and injected automatically", name)
+	}
+	return nil
+}
+
+// HasParentSegment reports whether path p contains a ".." path traversal segment.
+func HasParentSegment(p string) bool {
+	for seg := range strings.SplitSeq(p, "/") {
+		if seg == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+// ValidateMountPath verifies that p is a clean, non-root, non-traversal absolute mount path.
+func ValidateMountPath(p string) error {
+	switch {
+	case p == "":
+		return fmt.Errorf("mount path is required")
+	case !strings.HasPrefix(p, "/"):
+		return fmt.Errorf("must be absolute (start with /)")
+	case p == "/":
+		return fmt.Errorf("cannot mount over the container root")
+	case strings.ContainsAny(p, " \t\n\r"):
+		return fmt.Errorf("must not contain whitespace")
+	case HasParentSegment(p):
+		return fmt.Errorf("must not contain a parent directory segment")
+	}
+	return nil
+}
+
+// ValidateSubPath verifies that subPath is a relative path without traversal segments.
+func ValidateSubPath(subPath string) error {
+	if subPath == "" {
+		return nil
+	}
+	if strings.HasPrefix(subPath, "/") {
+		return fmt.Errorf("subPath %q must be relative (cannot start with /)", subPath)
+	}
+	if strings.ContainsAny(subPath, " \t\n\r") {
+		return fmt.Errorf("subPath %q must not contain whitespace", subPath)
+	}
+	if HasParentSegment(subPath) {
+		return fmt.Errorf("subPath %q must not contain '..'", subPath)
+	}
+	return nil
+}
+
+// ValidateWorkingDir verifies that workingDir, if set, is a safe absolute path.
+func ValidateWorkingDir(workingDir string) error {
+	if workingDir == "" {
+		return nil
+	}
+	if !strings.HasPrefix(workingDir, "/") {
+		return fmt.Errorf("workingDir %q must be absolute (start with /)", workingDir)
+	}
+	if strings.ContainsAny(workingDir, " \t\n\r") {
+		return fmt.Errorf("workingDir %q must not contain whitespace", workingDir)
+	}
+	if HasParentSegment(workingDir) {
+		return fmt.Errorf("workingDir %q must not contain '..'", workingDir)
+	}
+	return nil
+}
+
+// ValidateResourceName verifies that a referenced Kubernetes object name contains no slashes,
+// traversal segments, or whitespace.
+func ValidateResourceName(name string) error {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" || trimmed != name {
+		return fmt.Errorf("resource name %q must be non-empty without surrounding whitespace", name)
+	}
+	if strings.ContainsAny(name, "/\\ \t\n\r") || HasParentSegment(name) {
+		return fmt.Errorf("resource name %q contains invalid characters", name)
+	}
+	return nil
+}

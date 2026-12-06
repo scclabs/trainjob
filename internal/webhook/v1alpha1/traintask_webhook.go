@@ -20,8 +20,8 @@ package v1alpha1
 import (
 	"context"
 	"fmt"
+	"path"
 	"reflect"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -35,20 +35,14 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	trainjobv1alpha1 "github.com/scclabs/trainjob/api/v1alpha1"
+	"github.com/scclabs/trainjob/internal/render"
 	"github.com/scclabs/trainjob/pkg/naming"
 )
 
-// envNamePattern is [A-Za-z_][A-Za-z0-9_]*, at most 128 characters.
-var envNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-
-// reservedEnv are injected by the operator and must not be overridden.
-var reservedEnv = map[string]bool{
-	"TASK_ID": true, "RUN_ID": true, "RESTART_COUNT": true,
-	"NNODES": true, "NODE_RANK": true, "MASTER_ADDR": true, "MASTER_PORT": true,
-}
-
 // TrainTaskWebhook validates TrainTask objects.
-type TrainTaskWebhook struct{}
+type TrainTaskWebhook struct {
+	EnforceDefaultQueue bool
+}
 
 var _ admission.Validator[*trainjobv1alpha1.TrainTask] = &TrainTaskWebhook{}
 
@@ -56,8 +50,16 @@ var traintasklog = logf.Log.WithName("traintask-webhook")
 
 // SetupTrainTaskWebhookWithManager registers the webhook with the manager.
 func SetupTrainTaskWebhookWithManager(mgr ctrl.Manager) error {
+	return SetupTrainTaskWebhookWithValidator(mgr, &TrainTaskWebhook{})
+}
+
+// SetupTrainTaskWebhookWithValidator registers a configured TrainTaskWebhook with the manager.
+func SetupTrainTaskWebhookWithValidator(mgr ctrl.Manager, validator *TrainTaskWebhook) error {
+	if validator == nil {
+		validator = &TrainTaskWebhook{}
+	}
 	return ctrl.NewWebhookManagedBy(mgr, &trainjobv1alpha1.TrainTask{}).
-		WithValidator(&TrainTaskWebhook{}).
+		WithValidator(validator).
 		Complete()
 }
 
@@ -161,11 +163,21 @@ func (w *TrainTaskWebhook) validate(task *trainjobv1alpha1.TrainTask) error {
 	if len(spec.Command) == 0 || strings.TrimSpace(strings.Join(spec.Command, "")) == "" {
 		errs = append(errs, field.Required(field.NewPath("spec", "command"), "startup command is required"))
 	}
+	if err := naming.ValidateWorkingDir(spec.WorkingDir); err != nil {
+		errs = append(errs, field.Invalid(field.NewPath("spec", "workingDir"), spec.WorkingDir, err.Error()))
+	}
+	if spec.InstanceTypeRef != "" {
+		if err := naming.ValidateResourceName(spec.InstanceTypeRef); err != nil {
+			errs = append(errs, field.Invalid(field.NewPath("spec", "instanceTypeRef"), spec.InstanceTypeRef, err.Error()))
+		}
+	}
 
+	errs = append(errs, w.validateMetadata(task)...)
 	errs = append(errs, validateResources(spec.Resources)...)
 	errs = append(errs, validateEnv(spec.Env)...)
 	errs = append(errs, validateEnvFrom(spec.EnvFrom)...)
-	errs = append(errs, validateMounts(spec.SharedStorage, field.NewPath("spec", "sharedStorage"))...)
+	errs = append(errs, validateImagePullSecrets(spec.ImagePullSecrets)...)
+	errs = append(errs, validateMountsAndModels(spec.SharedStorage, spec.ModelMounts)...)
 
 	if len(errs) > 0 {
 		return apierrors.NewInvalid(schema.GroupKind{
@@ -174,6 +186,33 @@ func (w *TrainTaskWebhook) validate(task *trainjobv1alpha1.TrainTask) error {
 		}, task.Name, errs)
 	}
 	return nil
+}
+
+func (w *TrainTaskWebhook) validateMetadata(task *trainjobv1alpha1.TrainTask) field.ErrorList {
+	var errs field.ErrorList
+	labelsPath := field.NewPath("metadata", "labels")
+	for k, v := range task.Labels {
+		if strings.HasPrefix(k, render.KueuePrefix) && !render.IsAllowedKueueLabel(k) {
+			errs = append(errs, field.Forbidden(labelsPath.Key(k),
+				"internal Kueue control labels cannot be set by users"))
+		}
+		if k == render.QueueNameLabel && w.EnforceDefaultQueue && strings.TrimSpace(v) == render.NoQueue {
+			errs = append(errs, field.Forbidden(labelsPath.Key(k),
+				"queue opt-out (none) is disabled when default queue enforcement is active"))
+		}
+		if k == render.LabelInstanceType && v != task.Spec.InstanceTypeRef {
+			errs = append(errs, field.Forbidden(labelsPath.Key(k),
+				"workspace.scclabs.dev/instance-type label cannot be spoofed; use spec.instanceTypeRef"))
+		}
+	}
+	annPath := field.NewPath("metadata", "annotations")
+	for k := range task.Annotations {
+		if strings.HasPrefix(k, render.KueuePrefix) && !render.IsAllowedKueueAnnotation(k) {
+			errs = append(errs, field.Forbidden(annPath.Key(k),
+				"internal Kueue control annotations cannot be set by users"))
+		}
+	}
+	return errs
 }
 
 func validateResources(res trainjobv1alpha1.WorkerResources) field.ErrorList {
@@ -204,60 +243,101 @@ func validateResources(res trainjobv1alpha1.WorkerResources) field.ErrorList {
 
 func validateEnv(env []corev1.EnvVar) field.ErrorList {
 	var errs field.ErrorList
-	seen := map[string]bool{}
-	path := field.NewPath("spec", "env")
+	seen := make(map[string]bool, len(env))
+	envPath := field.NewPath("spec", "env")
 	for i, e := range env {
-		idx := path.Index(i).Child("name")
-		if len(e.Name) > 128 {
-			errs = append(errs, field.TooLong(idx, e.Name, 128))
-		} else if !envNamePattern.MatchString(e.Name) {
-			errs = append(errs, field.Invalid(idx, e.Name,
-				"must match [A-Za-z_][A-Za-z0-9_]*"))
-		}
-		if reservedEnv[e.Name] || strings.HasPrefix(e.Name, "PET_") {
-			errs = append(errs, field.Forbidden(idx,
-				"name is reserved by the platform and injected automatically"))
+		idx := envPath.Index(i).Child("name")
+		if err := naming.ValidateEnvName(e.Name); err != nil {
+			switch {
+			case len(e.Name) > 128:
+				errs = append(errs, field.TooLong(idx, e.Name, 128))
+			case naming.IsReservedEnv(e.Name):
+				errs = append(errs, field.Forbidden(idx,
+					"name is reserved by the platform and injected automatically"))
+			default:
+				errs = append(errs, field.Invalid(idx, e.Name,
+					"must match [A-Za-z_][A-Za-z0-9_]*"))
+			}
 		}
 		if seen[e.Name] {
 			errs = append(errs, field.Duplicate(idx, e.Name))
 		}
 		seen[e.Name] = true
+		if e.ValueFrom != nil {
+			vfPath := envPath.Index(i).Child("valueFrom")
+			if ref := e.ValueFrom.SecretKeyRef; ref != nil {
+				if strings.TrimSpace(ref.Name) == "" {
+					errs = append(errs, field.Required(vfPath.Child("secretKeyRef", "name"), "name is required"))
+				}
+				if strings.TrimSpace(ref.Key) == "" {
+					errs = append(errs, field.Required(vfPath.Child("secretKeyRef", "key"), "key is required"))
+				}
+			}
+			if ref := e.ValueFrom.ConfigMapKeyRef; ref != nil {
+				if strings.TrimSpace(ref.Name) == "" {
+					errs = append(errs, field.Required(vfPath.Child("configMapKeyRef", "name"), "name is required"))
+				}
+				if strings.TrimSpace(ref.Key) == "" {
+					errs = append(errs, field.Required(vfPath.Child("configMapKeyRef", "key"), "key is required"))
+				}
+			}
+		}
 	}
 	return errs
 }
 
 func validateEnvFrom(envFrom []corev1.EnvFromSource) field.ErrorList {
 	var errs field.ErrorList
-	path := field.NewPath("spec", "envFrom")
+	efPath := field.NewPath("spec", "envFrom")
 	for i, src := range envFrom {
 		hasCM := src.ConfigMapRef != nil
 		hasSec := src.SecretRef != nil
 		switch {
 		case !hasCM && !hasSec:
-			errs = append(errs, field.Required(path.Index(i),
+			errs = append(errs, field.Required(efPath.Index(i),
 				"must set either configMapRef or secretRef"))
 		case hasCM && hasSec:
-			errs = append(errs, field.Invalid(path.Index(i), "",
+			errs = append(errs, field.Invalid(efPath.Index(i), "",
 				"cannot set both configMapRef and secretRef"))
 		case hasCM && strings.TrimSpace(src.ConfigMapRef.Name) == "":
-			errs = append(errs, field.Required(path.Index(i).Child("configMapRef", "name"),
+			errs = append(errs, field.Required(efPath.Index(i).Child("configMapRef", "name"),
 				"configMapRef.name is required"))
 		case hasSec && strings.TrimSpace(src.SecretRef.Name) == "":
-			errs = append(errs, field.Required(path.Index(i).Child("secretRef", "name"),
+			errs = append(errs, field.Required(efPath.Index(i).Child("secretRef", "name"),
 				"secretRef.name is required"))
+		}
+		if src.Prefix != "" && strings.ContainsAny(src.Prefix, "= \t\n\r") {
+			errs = append(errs, field.Invalid(efPath.Index(i).Child("prefix"), src.Prefix,
+				"prefix must not contain '=' or whitespace"))
 		}
 	}
 	return errs
 }
 
-func validateMounts(list []trainjobv1alpha1.StorageMount, path *field.Path) field.ErrorList {
+func validateImagePullSecrets(secrets []corev1.LocalObjectReference) field.ErrorList {
 	var errs field.ErrorList
-	for i, m := range list {
-		if strings.TrimSpace(m.ClaimName) == "" {
-			errs = append(errs, field.Required(path.Index(i).Child("claimName"), "claimName is required"))
+	secPath := field.NewPath("spec", "imagePullSecrets")
+	for i, s := range secrets {
+		if strings.TrimSpace(s.Name) == "" {
+			errs = append(errs, field.Required(secPath.Index(i).Child("name"), "name is required"))
 		}
-		idx := path.Index(i).Child("mountPath")
-		if err := checkMountPath(m.MountPath); err != nil {
+	}
+	return errs
+}
+
+func validateMountsAndModels(storage []trainjobv1alpha1.StorageMount, models []trainjobv1alpha1.ModelMountSpec) field.ErrorList {
+	var errs field.ErrorList
+	taken := make([]string, 0, len(storage)+len(models))
+	storagePath := field.NewPath("spec", "sharedStorage")
+	for i, m := range storage {
+		if strings.TrimSpace(m.ClaimName) == "" {
+			errs = append(errs, field.Required(storagePath.Index(i).Child("claimName"), "claimName is required"))
+		}
+		if err := naming.ValidateSubPath(m.SubPath); err != nil {
+			errs = append(errs, field.Invalid(storagePath.Index(i).Child("subPath"), m.SubPath, err.Error()))
+		}
+		idx := storagePath.Index(i).Child("mountPath")
+		if err := naming.ValidateMountPath(m.MountPath); err != nil {
 			errs = append(errs, field.Invalid(idx, m.MountPath, err.Error()))
 			continue
 		}
@@ -266,31 +346,49 @@ func validateMounts(list []trainjobv1alpha1.StorageMount, path *field.Path) fiel
 				"cannot mount over platform shared memory /dev/shm"))
 			continue
 		}
-		for j, o := range list {
-			if j >= i {
-				break
-			}
-			if naming.PathOverlaps(m.MountPath, o.MountPath) {
+		cleaned := path.Clean(m.MountPath)
+		for _, prev := range taken {
+			if naming.PathOverlaps(cleaned, prev) {
 				errs = append(errs, field.Invalid(idx, m.MountPath,
-					fmt.Sprintf("overlaps with %s", o.MountPath)))
+					fmt.Sprintf("overlaps with %s", prev)))
 			}
 		}
+		taken = append(taken, cleaned)
+	}
+
+	modelPath := field.NewPath("spec", "modelMounts")
+	for i, m := range models {
+		if err := naming.ValidateResourceName(m.ModelCache); err != nil {
+			errs = append(errs, field.Invalid(modelPath.Index(i).Child("modelCache"), m.ModelCache, err.Error()))
+			continue
+		}
+		if m.Namespace != "" {
+			if err := naming.ValidateResourceName(m.Namespace); err != nil {
+				errs = append(errs, field.Invalid(modelPath.Index(i).Child("namespace"), m.Namespace, err.Error()))
+			}
+		}
+		mp := strings.TrimSpace(m.MountPath)
+		if mp == "" {
+			mp = "/models/" + m.ModelCache
+		}
+		idx := modelPath.Index(i).Child("mountPath")
+		if err := naming.ValidateMountPath(mp); err != nil {
+			errs = append(errs, field.Invalid(idx, m.MountPath, err.Error()))
+			continue
+		}
+		if naming.PathOverlaps(mp, naming.PlatformShmPath) {
+			errs = append(errs, field.Invalid(idx, m.MountPath,
+				"cannot mount over platform shared memory /dev/shm"))
+			continue
+		}
+		cleaned := path.Clean(mp)
+		for _, prev := range taken {
+			if naming.PathOverlaps(cleaned, prev) {
+				errs = append(errs, field.Invalid(idx, m.MountPath,
+					fmt.Sprintf("overlaps with %s", prev)))
+			}
+		}
+		taken = append(taken, cleaned)
 	}
 	return errs
-}
-
-func checkMountPath(p string) error {
-	switch {
-	case p == "":
-		return fmt.Errorf("mount path is required")
-	case !strings.HasPrefix(p, "/"):
-		return fmt.Errorf("must be absolute (start with /)")
-	case p == "/":
-		return fmt.Errorf("cannot mount over the container root")
-	case strings.ContainsAny(p, " \t\n"):
-		return fmt.Errorf("must not contain whitespace")
-	case strings.Contains(p, ".."):
-		return fmt.Errorf("must not contain a parent directory segment")
-	}
-	return nil
 }

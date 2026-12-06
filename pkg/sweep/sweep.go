@@ -21,7 +21,7 @@ package sweep
 import (
 	"fmt"
 	"math/rand/v2"
-	"slices"
+	"path"
 	"strconv"
 	"strings"
 
@@ -42,6 +42,17 @@ type TrialSpec struct {
 
 // ExpandGroup validates group and returns the ordered deterministic child tasks.
 func ExpandGroup(group *trainjobv1alpha1.TrainTaskGroup) ([]TrialSpec, error) {
+	return ExpandGroupFiltered(group, nil)
+}
+
+// ExpandGroupFiltered validates group and returns ordered trial entries,
+// materializing full deep-copied specs only when includeSpec is nil or returns true.
+// Callers that already have existing child objects pass a predicate returning true
+// only for missing names to avoid redundant DeepCopy allocations in steady state.
+func ExpandGroupFiltered(
+	group *trainjobv1alpha1.TrainTaskGroup,
+	includeSpec func(name string) bool,
+) ([]TrialSpec, error) {
 	hasMembers := len(group.Spec.Members) > 0
 	hasSweep := group.Spec.Sweep != nil
 	if hasMembers && hasSweep {
@@ -51,43 +62,55 @@ func ExpandGroup(group *trainjobv1alpha1.TrainTaskGroup) ([]TrialSpec, error) {
 		return nil, fmt.Errorf("either spec.members or spec.sweep is required")
 	}
 	if hasMembers {
-		return expandMembers(group)
+		return expandMembers(group, includeSpec)
 	}
-	return expandSweep(group)
+	return expandSweep(group, includeSpec)
 }
 
-func expandMembers(group *trainjobv1alpha1.TrainTaskGroup) ([]TrialSpec, error) {
+func expandMembers(group *trainjobv1alpha1.TrainTaskGroup, includeSpec func(name string) bool) ([]TrialSpec, error) {
 	if len(group.Spec.Members) > MaxTrials {
 		return nil, fmt.Errorf("spec.members exceeds max %d", MaxTrials)
 	}
 	trials := make([]TrialSpec, 0, len(group.Spec.Members))
 	seen := make(map[string]bool, len(group.Spec.Members))
 	for _, m := range group.Spec.Members {
-		spec := mergeTemplate(&group.Spec.Template, &m.Spec)
-		if err := validateTrialSpec(spec); err != nil {
-			return nil, fmt.Errorf("member %q: %w", m.Name, err)
-		}
 		name := MemberName(group.Name, m.Name)
 		if seen[name] {
 			return nil, fmt.Errorf("duplicate member task name %q", name)
 		}
 		seen[name] = true
-		trials = append(trials, TrialSpec{Name: name, Spec: spec})
+		spec := mergeTemplate(&group.Spec.Template, &m.Spec)
+		if err := ValidateTrialSpec(spec); err != nil {
+			return nil, fmt.Errorf("member %q: %w", m.Name, err)
+		}
+		var outSpec trainjobv1alpha1.TrainTaskSpec
+		if includeSpec == nil || includeSpec(name) {
+			outSpec = spec
+		}
+		trials = append(trials, TrialSpec{Name: name, Spec: outSpec})
 	}
 	return trials, nil
 }
 
-func expandSweep(group *trainjobv1alpha1.TrainTaskGroup) ([]TrialSpec, error) {
+func expandSweep(group *trainjobv1alpha1.TrainTaskGroup, includeSpec func(name string) bool) ([]TrialSpec, error) {
 	sw := group.Spec.Sweep
 	if len(sw.EnvKeys) == 0 {
 		return nil, fmt.Errorf("sweep.envKeys must not be empty")
 	}
+	seenKeys := make(map[string]bool, len(sw.EnvKeys))
 	for _, k := range sw.EnvKeys {
+		if err := naming.ValidateEnvName(k); err != nil {
+			return nil, fmt.Errorf("sweep.envKeys: %w", err)
+		}
+		if seenKeys[k] {
+			return nil, fmt.Errorf("sweep.envKeys: duplicate key %q", k)
+		}
+		seenKeys[k] = true
 		if len(sw.Values[k]) == 0 {
 			return nil, fmt.Errorf("sweep.values[%q] must have at least one value", k)
 		}
 	}
-	if err := validateTrialSpec(group.Spec.Template); err != nil {
+	if err := ValidateTrialSpec(group.Spec.Template); err != nil {
 		return nil, fmt.Errorf("spec.template: %w", err)
 	}
 
@@ -109,6 +132,11 @@ func expandSweep(group *trainjobv1alpha1.TrainTaskGroup) ([]TrialSpec, error) {
 
 	trials := make([]TrialSpec, 0, len(combos))
 	for idx, combo := range combos {
+		name := TrialName(group.Name, idx)
+		if includeSpec != nil && !includeSpec(name) {
+			trials = append(trials, TrialSpec{Name: name})
+			continue
+		}
 		spec := group.Spec.Template.DeepCopy()
 		overrideEnv := make([]corev1.EnvVar, 0, len(sw.EnvKeys))
 		for i, k := range sw.EnvKeys {
@@ -116,7 +144,7 @@ func expandSweep(group *trainjobv1alpha1.TrainTaskGroup) ([]TrialSpec, error) {
 		}
 		spec.Env = mergeEnvVars(spec.Env, overrideEnv)
 		trials = append(trials, TrialSpec{
-			Name: TrialName(group.Name, idx),
+			Name: name,
 			Spec: *spec,
 		})
 	}
@@ -236,26 +264,101 @@ func mergeFaultTolerance(dst, src *trainjobv1alpha1.FaultTolerance) {
 }
 
 func mergeEnvVars(base, overrides []corev1.EnvVar) []corev1.EnvVar {
-	out := slices.Clone(base)
+	out := make([]corev1.EnvVar, len(base), len(base)+len(overrides))
+	copy(out, base)
+	if len(overrides) == 0 {
+		return out
+	}
+	idxByName := make(map[string]int, len(out))
+	for i := range out {
+		idxByName[out[i].Name] = i
+	}
 	for _, e := range overrides {
-		idx := slices.IndexFunc(out, func(existing corev1.EnvVar) bool {
-			return existing.Name == e.Name
-		})
-		if idx >= 0 {
+		if idx, exists := idxByName[e.Name]; exists {
 			out[idx] = e
-		} else {
-			out = append(out, e)
+			continue
 		}
+		idxByName[e.Name] = len(out)
+		out = append(out, e)
 	}
 	return out
 }
 
-func validateTrialSpec(spec trainjobv1alpha1.TrainTaskSpec) error {
+// ValidateTrialSpec verifies required and security-sensitive fields on a trial or
+// suite template TrainTaskSpec before creating child TrainTasks.
+func ValidateTrialSpec(spec trainjobv1alpha1.TrainTaskSpec) error {
 	if strings.TrimSpace(spec.Image) == "" {
 		return fmt.Errorf("image is required")
 	}
 	if len(spec.Command) == 0 || strings.TrimSpace(strings.Join(spec.Command, "")) == "" {
 		return fmt.Errorf("command is required")
+	}
+	if err := naming.ValidateWorkingDir(spec.WorkingDir); err != nil {
+		return err
+	}
+	if spec.InstanceTypeRef != "" {
+		if err := naming.ValidateResourceName(spec.InstanceTypeRef); err != nil {
+			return err
+		}
+	}
+	seenEnv := make(map[string]bool, len(spec.Env))
+	for _, e := range spec.Env {
+		if err := naming.ValidateEnvName(e.Name); err != nil {
+			return err
+		}
+		if seenEnv[e.Name] {
+			return fmt.Errorf("duplicate env name %q", e.Name)
+		}
+		seenEnv[e.Name] = true
+	}
+	taken := make([]string, 0, len(spec.SharedStorage)+len(spec.ModelMounts))
+	for _, m := range spec.SharedStorage {
+		if strings.TrimSpace(m.ClaimName) == "" {
+			return fmt.Errorf("sharedStorage claimName is required")
+		}
+		if err := naming.ValidateSubPath(m.SubPath); err != nil {
+			return err
+		}
+		if err := naming.ValidateMountPath(m.MountPath); err != nil {
+			return err
+		}
+		if naming.PathOverlaps(m.MountPath, naming.PlatformShmPath) {
+			return fmt.Errorf("sharedStorage mountPath %q overlaps %s", m.MountPath, naming.PlatformShmPath)
+		}
+		cleaned := path.Clean(m.MountPath)
+		for _, prev := range taken {
+			if naming.PathOverlaps(cleaned, prev) {
+				return fmt.Errorf("sharedStorage mountPath %q overlaps %s", m.MountPath, prev)
+			}
+		}
+		taken = append(taken, cleaned)
+	}
+	for _, m := range spec.ModelMounts {
+		if err := naming.ValidateResourceName(m.ModelCache); err != nil {
+			return err
+		}
+		if m.Namespace != "" {
+			if err := naming.ValidateResourceName(m.Namespace); err != nil {
+				return err
+			}
+		}
+		mp := strings.TrimSpace(m.MountPath)
+		if mp == "" {
+			mp = "/models/" + m.ModelCache
+		}
+		if err := naming.ValidateMountPath(mp); err != nil {
+			return err
+		}
+		if naming.PathOverlaps(mp, naming.PlatformShmPath) {
+			return fmt.Errorf("modelMounts mountPath %q overlaps %s", mp, naming.PlatformShmPath)
+		}
+		cleaned := path.Clean(mp)
+		for _, prev := range taken {
+			if naming.PathOverlaps(cleaned, prev) {
+				return fmt.Errorf("modelMounts mountPath %q overlaps %s", mp, prev)
+			}
+		}
+		taken = append(taken, cleaned)
 	}
 	return nil
 }

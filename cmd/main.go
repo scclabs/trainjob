@@ -27,6 +27,7 @@ import (
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
@@ -52,6 +53,8 @@ import (
 	webhookv1alpha1 "github.com/scclabs/trainjob/internal/webhook/v1alpha1"
 	// +kubebuilder:scaffold:imports
 )
+
+const lastAppliedConfigAnnotation = "kubectl.kubernetes.io/last-applied-configuration"
 
 var (
 	scheme   = runtime.NewScheme()
@@ -82,6 +85,10 @@ func main() {
 	var sharedMemoryRatio float64
 	var workerServiceAccount string
 	var defaultQueueName string
+	var enforceDefaultQueue bool
+	var allowHostNetwork bool
+	var strictWorkerSecurity bool
+	var allowedModelNamespaces string
 	var rdmaResourceName string
 	var rdmaPerWorker int
 	var defaultMasterPort int
@@ -91,6 +98,11 @@ func main() {
 	var enableNodeReporting bool
 	var enableWebhook bool
 	var uiBindAddress string
+	var kubeAPIQPS float64
+	var kubeAPIBurst int
+	var concurrentTrainTaskReconciles int
+	var concurrentGroupReconciles int
+	var concurrentBenchmarkReconciles int
 	var tlsOpts []func(*tls.Config)
 
 	flag.StringVar(&uiBindAddress, "ui-bind-address", ":8082",
@@ -122,6 +134,14 @@ func main() {
 		"ServiceAccount name for worker pods; empty keeps the namespace default.")
 	flag.StringVar(&defaultQueueName, "default-queue-name", "",
 		"Kueue LocalQueue admitting tasks without kueue.x-k8s.io/queue-name label; empty disables queueing.")
+	flag.BoolVar(&enforceDefaultQueue, "enforce-default-queue", false,
+		"Disallow kueue.x-k8s.io/queue-name=none opt-out when --default-queue-name is configured.")
+	flag.BoolVar(&allowHostNetwork, "allow-host-network", true,
+		"Allow worker pods to enable hostNetwork when RDMA mode is HostNetwork.")
+	flag.BoolVar(&strictWorkerSecurity, "strict-worker-security", true,
+		"Drop all container capabilities (preserving IPC_LOCK for RDMA) and disallow privilege escalation on workers.")
+	flag.StringVar(&allowedModelNamespaces, "allowed-model-namespaces", "",
+		"Comma-separated namespaces permitted for cross-namespace ModelCache mounts; empty allows same-namespace only.")
 	flag.StringVar(&rdmaResourceName, "rdma-resource-name", string(render.RDMAKey),
 		"Extended resource name requested on worker pods when RDMA is enabled.")
 	flag.IntVar(&rdmaPerWorker, "rdma-per-worker", 1,
@@ -138,6 +158,16 @@ func main() {
 		"Submit Suspected NodeReports to nodehealth.scclabs.dev when grey faults or user worker reports occur.")
 	flag.BoolVar(&enableWebhook, "enable-webhook", true,
 		"Serve TrainTask admission validation. Disable when the cluster cannot reach the webhook.")
+	flag.Float64Var(&kubeAPIQPS, "kube-api-qps", 50,
+		"QPS limit for Kubernetes API client calls.")
+	flag.IntVar(&kubeAPIBurst, "kube-api-burst", 100,
+		"Burst limit for Kubernetes API client calls.")
+	flag.IntVar(&concurrentTrainTaskReconciles, "concurrent-traintask-reconciles", 16,
+		"Maximum concurrent reconciles for TrainTask.")
+	flag.IntVar(&concurrentGroupReconciles, "concurrent-group-reconciles", 4,
+		"Maximum concurrent reconciles for TrainTaskGroup.")
+	flag.IntVar(&concurrentBenchmarkReconciles, "concurrent-benchmark-reconciles", 2,
+		"Maximum concurrent reconciles for BenchmarkSuite.")
 	opts := zap.Options{
 		Development: false,
 	}
@@ -187,7 +217,15 @@ func main() {
 		metricsServerOptions.KeyName = metricsCertKey
 	}
 
-	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
+	restCfg := ctrl.GetConfigOrDie()
+	if kubeAPIQPS > 0 {
+		restCfg.QPS = float32(kubeAPIQPS)
+	}
+	if kubeAPIBurst > 0 {
+		restCfg.Burst = kubeAPIBurst
+	}
+
+	mgr, err := ctrl.NewManager(restCfg, ctrl.Options{
 		Scheme:                        scheme,
 		Metrics:                       metricsServerOptions,
 		WebhookServer:                 webhookServer,
@@ -195,17 +233,7 @@ func main() {
 		LeaderElection:                enableLeaderElection,
 		LeaderElectionID:              "trainjob.scclabs.dev",
 		LeaderElectionReleaseOnCancel: true,
-		Cache: cache.Options{
-			DefaultTransform: cache.TransformStripManagedFields(),
-			ByObject: map[client.Object]cache.ByObject{
-				&corev1.Pod{}: {
-					Label: labels.SelectorFromSet(labels.Set{render.ManagedByLabel: render.ManagedByValue}),
-				},
-				&batchv1.Job{}: {
-					Label: labels.SelectorFromSet(labels.Set{render.ManagedByLabel: render.ManagedByValue}),
-				},
-			},
-		},
+		Cache:                         managerCacheOptions(),
 	})
 	if err != nil {
 		setupLog.Error(err, "Failed to start manager")
@@ -230,6 +258,7 @@ func main() {
 		setupLog.Error(err, "Invalid flag", "flag", "unhealthy-node-taints")
 		os.Exit(1)
 	}
+	enforceQueue := enforceDefaultQueue && defaultQueueName != "" && defaultQueueName != render.NoQueue
 	if err := (&controller.TrainTaskReconciler{
 		Client:                         mgr.GetClient(),
 		Scheme:                         mgr.GetScheme(),
@@ -241,17 +270,23 @@ func main() {
 		RDMAPerWorker:                  int32(rdmaPerWorker),
 		DefaultMasterPort:              int32(defaultMasterPort),
 		DefaultQueueName:               defaultQueueName,
+		EnforceDefaultQueue:            enforceQueue,
+		DisallowHostNetwork:            !allowHostNetwork,
+		RelaxedWorkerSecurity:          !strictWorkerSecurity,
+		AllowedModelNamespaces:         splitList(allowedModelNamespaces),
 		DefaultTTLSecondsAfterFinished: defaultTTLPtr,
 		UnhealthyNodeConditions:        unhealthyConditionRules,
 		UnhealthyNodeTaints:            unhealthyTaintRules,
 		DisableNodeReporting:           !enableNodeReporting,
+		MaxConcurrentReconciles:        concurrentTrainTaskReconciles,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "traintask")
 		os.Exit(1)
 	}
 	if err := (&controller.TrainTaskGroupReconciler{
-		Client: mgr.GetClient(),
-		Scheme: mgr.GetScheme(),
+		Client:                  mgr.GetClient(),
+		Scheme:                  mgr.GetScheme(),
+		MaxConcurrentReconciles: concurrentGroupReconciles,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "traintaskgroup")
 		os.Exit(1)
@@ -273,25 +308,29 @@ func main() {
 		return string(raw), nil
 	}
 	if err := (&controller.BenchmarkSuiteReconciler{
-		Client:    mgr.GetClient(),
-		Scheme:    mgr.GetScheme(),
-		LogReader: podLogReader,
+		Client:                  mgr.GetClient(),
+		Scheme:                  mgr.GetScheme(),
+		LogReader:               podLogReader,
+		MaxConcurrentReconciles: concurrentBenchmarkReconciles,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "benchmarksuite")
 		os.Exit(1)
 	}
 	if enableWebhook {
-		if err := webhookv1alpha1.SetupTrainTaskWebhookWithManager(mgr); err != nil {
+		if err := webhookv1alpha1.SetupTrainTaskWebhookWithValidator(mgr, &webhookv1alpha1.TrainTaskWebhook{
+			EnforceDefaultQueue: enforceQueue,
+		}); err != nil {
 			setupLog.Error(err, "Failed to create webhook", "webhook", "TrainTask")
 			os.Exit(1)
 		}
 	}
 	if uiBindAddress != "" && uiBindAddress != "0" {
 		if err := mgr.Add(&ui.Server{
-			Addr:             uiBindAddress,
-			Reader:           mgr.GetClient(),
-			DefaultQueueName: defaultQueueName,
-			Log:              ctrl.Log.WithName("ui"),
+			Addr:                uiBindAddress,
+			Reader:              mgr.GetClient(),
+			DefaultQueueName:    defaultQueueName,
+			EnforceDefaultQueue: enforceQueue,
+			Log:                 ctrl.Log.WithName("ui"),
 		}); err != nil {
 			setupLog.Error(err, "Failed to add dashboard server")
 			os.Exit(1)
@@ -313,6 +352,137 @@ func main() {
 		setupLog.Error(err, "Failed to run manager")
 		os.Exit(1)
 	}
+}
+
+func managerCacheOptions() cache.Options {
+	managedSel := labels.SelectorFromSet(labels.Set{render.ManagedByLabel: render.ManagedByValue})
+	return cache.Options{
+		// Only strip ManagedFields globally so read-write CRDs (TrainTask,
+		// TrainTaskGroup, BenchmarkSuite) preserve last-applied-configuration across Update().
+		DefaultTransform: cache.TransformStripManagedFields(),
+		ByObject: map[client.Object]cache.ByObject{
+			&corev1.Pod{}: {
+				Label:     managedSel,
+				Transform: transformPod,
+			},
+			&corev1.Node{}: {
+				Transform: transformNode,
+			},
+			&batchv1.Job{}: {
+				Label:     managedSel,
+				Transform: transformJob,
+			},
+			&jobsetv1alpha2.JobSet{}: {
+				Transform: transformJobSet,
+			},
+			&trainerv1alpha1.TrainingRuntime{}: {
+				Label:     managedSel,
+				Transform: transformTrainingRuntime,
+			},
+			&trainerv1alpha1.TrainJob{}: {
+				Label:     managedSel,
+				Transform: transformTrainJob,
+			},
+		},
+	}
+}
+
+func stripReadOnlyMetadata(obj any) (any, error) {
+	if acc, err := meta.Accessor(obj); err == nil {
+		acc.SetManagedFields(nil)
+		if anns := acc.GetAnnotations(); len(anns) > 0 {
+			delete(anns, lastAppliedConfigAnnotation)
+			if len(anns) == 0 {
+				acc.SetAnnotations(nil)
+			}
+		}
+	}
+	return obj, nil
+}
+
+func transformNode(obj any) (any, error) {
+	n, ok := obj.(*corev1.Node)
+	if !ok {
+		return stripReadOnlyMetadata(obj)
+	}
+	n.ManagedFields = nil
+	n.Annotations = nil
+	n.Labels = nil
+	n.Spec = corev1.NodeSpec{Taints: n.Spec.Taints}
+	n.Status = corev1.NodeStatus{Conditions: n.Status.Conditions}
+	return n, nil
+}
+
+func transformPod(obj any) (any, error) {
+	p, ok := obj.(*corev1.Pod)
+	if !ok {
+		return stripReadOnlyMetadata(obj)
+	}
+	p.ManagedFields = nil
+	if idx, exists := p.Annotations["batch.kubernetes.io/job-completion-index"]; exists {
+		p.Annotations = map[string]string{"batch.kubernetes.io/job-completion-index": idx}
+	} else {
+		p.Annotations = nil
+	}
+	p.Spec = corev1.PodSpec{NodeName: p.Spec.NodeName}
+	for i := range p.Status.ContainerStatuses {
+		p.Status.ContainerStatuses[i].LastTerminationState = corev1.ContainerState{}
+	}
+	p.Status = corev1.PodStatus{
+		Phase:             p.Status.Phase,
+		Reason:            p.Status.Reason,
+		StartTime:         p.Status.StartTime,
+		Conditions:        p.Status.Conditions,
+		ContainerStatuses: p.Status.ContainerStatuses,
+	}
+	return p, nil
+}
+
+func transformJob(obj any) (any, error) {
+	j, ok := obj.(*batchv1.Job)
+	if !ok {
+		return stripReadOnlyMetadata(obj)
+	}
+	j.ManagedFields = nil
+	j.Annotations = nil
+	j.Spec = batchv1.JobSpec{}
+	j.Status = batchv1.JobStatus{}
+	return j, nil
+}
+
+func transformJobSet(obj any) (any, error) {
+	js, ok := obj.(*jobsetv1alpha2.JobSet)
+	if !ok {
+		return stripReadOnlyMetadata(obj)
+	}
+	js.ManagedFields = nil
+	js.Annotations = nil
+	js.Spec = jobsetv1alpha2.JobSetSpec{}
+	js.Status = jobsetv1alpha2.JobSetStatus{}
+	return js, nil
+}
+
+func transformTrainingRuntime(obj any) (any, error) {
+	rt, ok := obj.(*trainerv1alpha1.TrainingRuntime)
+	if !ok {
+		return stripReadOnlyMetadata(obj)
+	}
+	rt.ManagedFields = nil
+	rt.Annotations = nil
+	rt.Spec = trainerv1alpha1.TrainingRuntimeSpec{}
+	return rt, nil
+}
+
+func transformTrainJob(obj any) (any, error) {
+	tj, ok := obj.(*trainerv1alpha1.TrainJob)
+	if !ok {
+		return stripReadOnlyMetadata(obj)
+	}
+	tj.ManagedFields = nil
+	tj.Annotations = nil
+	tj.Spec = trainerv1alpha1.TrainJobSpec{Suspend: tj.Spec.Suspend}
+	tj.Status = trainerv1alpha1.TrainJobStatus{Conditions: tj.Status.Conditions}
+	return tj, nil
 }
 
 func splitList(v string) []string {
