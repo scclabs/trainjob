@@ -24,6 +24,7 @@ import (
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 
 	trainerv1alpha1 "github.com/kubeflow/trainer/v2/pkg/apis/trainer/v1alpha1"
@@ -109,6 +110,41 @@ func TestManagerCacheTransformsStripHeavyUnusedFields(t *testing.T) {
 	outJob := outJobObj.(*batchv1.Job)
 	if outJob.Spec.Parallelism != nil || len(outJob.Annotations) != 0 {
 		t.Fatalf("job fields not stripped: %+v", outJob)
+	}
+}
+
+func TestManagerCacheDefaultTransformPreservesLastAppliedConfig(t *testing.T) {
+	opts := managerCacheOptions()
+	if opts.DefaultTransform == nil {
+		t.Fatal("DefaultTransform must be configured")
+	}
+
+	task := &trainjobv1alpha1.TrainTask{}
+	task.Name = "t"
+	task.Namespace = "ns"
+	task.ManagedFields = []metav1.ManagedFieldsEntry{{
+		Manager:    "kubectl",
+		Operation:  metav1.ManagedFieldsOperationApply,
+		APIVersion: "trainjob.scclabs.dev/v1alpha1",
+	}}
+	task.Annotations = map[string]string{
+		lastAppliedConfigAnnotation: `{"apiVersion":"trainjob.scclabs.dev/v1alpha1"}`,
+		"custom/key":                "val",
+	}
+
+	outObj, err := opts.DefaultTransform(task)
+	if err != nil {
+		t.Fatalf("DefaultTransform(TrainTask): %v", err)
+	}
+	outTask := outObj.(*trainjobv1alpha1.TrainTask)
+	if len(outTask.ManagedFields) != 0 {
+		t.Fatalf("DefaultTransform should strip ManagedFields, got %+v", outTask.ManagedFields)
+	}
+	if outTask.Annotations[lastAppliedConfigAnnotation] == "" {
+		t.Fatal("DefaultTransform must preserve kubectl last-applied-configuration on read-write CRDs before Update()")
+	}
+	if outTask.Annotations["custom/key"] != "val" {
+		t.Fatalf("DefaultTransform lost custom annotation: %+v", outTask.Annotations)
 	}
 }
 

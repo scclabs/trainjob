@@ -51,8 +51,9 @@ spec:
             {{- if .Values.controller.defaultQueueName }}
             - --default-queue-name={{ .Values.controller.defaultQueueName }}
             {{- end }}
-            - --enforce-default-queue={{ .Values.controller.enforceDefaultQueue }}
-            - --allow-host-network={{ .Values.controller.allowHostNetwork }}
+            - --enforce-default-queue={{ .Values.controller.enforceDefaultQueue | default false }}
+            - --allow-host-network={{ if hasKey .Values.controller "allowHostNetwork" }}{{ .Values.controller.allowHostNetwork }}{{ else }}true{{ end }}
+            - --strict-worker-security={{ if hasKey .Values.controller "strictWorkerSecurity" }}{{ .Values.controller.strictWorkerSecurity }}{{ else }}true{{ end }}
             {{- if .Values.controller.allowedModelNamespaces }}
             - {{ printf "--allowed-model-namespaces=%s" .Values.controller.allowedModelNamespaces | quote }}
             {{- end }}
@@ -68,12 +69,12 @@ spec:
             {{- if .Values.controller.unhealthyNodeTaints }}
             - {{ printf "--unhealthy-node-taints=%s" .Values.controller.unhealthyNodeTaints | quote }}
             {{- end }}
-            - --enable-node-reporting={{ .Values.controller.enableNodeReporting }}
-            - --kube-api-qps={{ .Values.controller.kubeAPIQPS }}
-            - --kube-api-burst={{ .Values.controller.kubeAPIBurst }}
-            - --concurrent-traintask-reconciles={{ .Values.controller.concurrentTrainTaskReconciles }}
-            - --concurrent-group-reconciles={{ .Values.controller.concurrentGroupReconciles }}
-            - --concurrent-benchmark-reconciles={{ .Values.controller.concurrentBenchmarkReconciles }}
+            - --enable-node-reporting={{ if hasKey .Values.controller "enableNodeReporting" }}{{ .Values.controller.enableNodeReporting }}{{ else }}true{{ end }}
+            - --kube-api-qps={{ .Values.controller.kubeAPIQPS | default 50 }}
+            - --kube-api-burst={{ .Values.controller.kubeAPIBurst | default 100 }}
+            - --concurrent-traintask-reconciles={{ .Values.controller.concurrentTrainTaskReconciles | default 16 }}
+            - --concurrent-group-reconciles={{ .Values.controller.concurrentGroupReconciles | default 4 }}
+            - --concurrent-benchmark-reconciles={{ .Values.controller.concurrentBenchmarkReconciles | default 2 }}
             {{- if .Values.metrics.enabled }}
             - --metrics-bind-address=:{{ .Values.metrics.port }}
             - --metrics-secure={{ .Values.metrics.secure }}

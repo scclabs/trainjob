@@ -87,6 +87,7 @@ func main() {
 	var defaultQueueName string
 	var enforceDefaultQueue bool
 	var allowHostNetwork bool
+	var strictWorkerSecurity bool
 	var allowedModelNamespaces string
 	var rdmaResourceName string
 	var rdmaPerWorker int
@@ -137,6 +138,8 @@ func main() {
 		"Disallow kueue.x-k8s.io/queue-name=none opt-out when --default-queue-name is configured.")
 	flag.BoolVar(&allowHostNetwork, "allow-host-network", true,
 		"Allow worker pods to enable hostNetwork when RDMA mode is HostNetwork.")
+	flag.BoolVar(&strictWorkerSecurity, "strict-worker-security", true,
+		"Drop all container capabilities (preserving IPC_LOCK for RDMA) and disallow privilege escalation on workers.")
 	flag.StringVar(&allowedModelNamespaces, "allowed-model-namespaces", "",
 		"Comma-separated namespaces permitted for cross-namespace ModelCache mounts; empty allows same-namespace only.")
 	flag.StringVar(&rdmaResourceName, "rdma-resource-name", string(render.RDMAKey),
@@ -269,6 +272,7 @@ func main() {
 		DefaultQueueName:               defaultQueueName,
 		EnforceDefaultQueue:            enforceQueue,
 		DisallowHostNetwork:            !allowHostNetwork,
+		RelaxedWorkerSecurity:          !strictWorkerSecurity,
 		AllowedModelNamespaces:         splitList(allowedModelNamespaces),
 		DefaultTTLSecondsAfterFinished: defaultTTLPtr,
 		UnhealthyNodeConditions:        unhealthyConditionRules,
@@ -322,10 +326,11 @@ func main() {
 	}
 	if uiBindAddress != "" && uiBindAddress != "0" {
 		if err := mgr.Add(&ui.Server{
-			Addr:             uiBindAddress,
-			Reader:           mgr.GetClient(),
-			DefaultQueueName: defaultQueueName,
-			Log:              ctrl.Log.WithName("ui"),
+			Addr:                uiBindAddress,
+			Reader:              mgr.GetClient(),
+			DefaultQueueName:    defaultQueueName,
+			EnforceDefaultQueue: enforceQueue,
+			Log:                 ctrl.Log.WithName("ui"),
 		}); err != nil {
 			setupLog.Error(err, "Failed to add dashboard server")
 			os.Exit(1)
@@ -352,7 +357,9 @@ func main() {
 func managerCacheOptions() cache.Options {
 	managedSel := labels.SelectorFromSet(labels.Set{render.ManagedByLabel: render.ManagedByValue})
 	return cache.Options{
-		DefaultTransform: stripCommonMetadata,
+		// Only strip ManagedFields globally so read-write CRDs (TrainTask,
+		// TrainTaskGroup, BenchmarkSuite) preserve last-applied-configuration across Update().
+		DefaultTransform: cache.TransformStripManagedFields(),
 		ByObject: map[client.Object]cache.ByObject{
 			&corev1.Pod{}: {
 				Label:     managedSel,
@@ -380,7 +387,7 @@ func managerCacheOptions() cache.Options {
 	}
 }
 
-func stripCommonMetadata(obj any) (any, error) {
+func stripReadOnlyMetadata(obj any) (any, error) {
 	if acc, err := meta.Accessor(obj); err == nil {
 		acc.SetManagedFields(nil)
 		if anns := acc.GetAnnotations(); len(anns) > 0 {
@@ -396,7 +403,7 @@ func stripCommonMetadata(obj any) (any, error) {
 func transformNode(obj any) (any, error) {
 	n, ok := obj.(*corev1.Node)
 	if !ok {
-		return stripCommonMetadata(obj)
+		return stripReadOnlyMetadata(obj)
 	}
 	n.ManagedFields = nil
 	n.Annotations = nil
@@ -409,7 +416,7 @@ func transformNode(obj any) (any, error) {
 func transformPod(obj any) (any, error) {
 	p, ok := obj.(*corev1.Pod)
 	if !ok {
-		return stripCommonMetadata(obj)
+		return stripReadOnlyMetadata(obj)
 	}
 	p.ManagedFields = nil
 	if idx, exists := p.Annotations["batch.kubernetes.io/job-completion-index"]; exists {
@@ -434,7 +441,7 @@ func transformPod(obj any) (any, error) {
 func transformJob(obj any) (any, error) {
 	j, ok := obj.(*batchv1.Job)
 	if !ok {
-		return stripCommonMetadata(obj)
+		return stripReadOnlyMetadata(obj)
 	}
 	j.ManagedFields = nil
 	j.Annotations = nil
@@ -446,7 +453,7 @@ func transformJob(obj any) (any, error) {
 func transformJobSet(obj any) (any, error) {
 	js, ok := obj.(*jobsetv1alpha2.JobSet)
 	if !ok {
-		return stripCommonMetadata(obj)
+		return stripReadOnlyMetadata(obj)
 	}
 	js.ManagedFields = nil
 	js.Annotations = nil
@@ -458,7 +465,7 @@ func transformJobSet(obj any) (any, error) {
 func transformTrainingRuntime(obj any) (any, error) {
 	rt, ok := obj.(*trainerv1alpha1.TrainingRuntime)
 	if !ok {
-		return stripCommonMetadata(obj)
+		return stripReadOnlyMetadata(obj)
 	}
 	rt.ManagedFields = nil
 	rt.Annotations = nil
@@ -469,7 +476,7 @@ func transformTrainingRuntime(obj any) (any, error) {
 func transformTrainJob(obj any) (any, error) {
 	tj, ok := obj.(*trainerv1alpha1.TrainJob)
 	if !ok {
-		return stripCommonMetadata(obj)
+		return stripReadOnlyMetadata(obj)
 	}
 	tj.ManagedFields = nil
 	tj.Annotations = nil

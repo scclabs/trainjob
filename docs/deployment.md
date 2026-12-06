@@ -35,6 +35,7 @@ helm upgrade --install trainjob oci://ghcr.io/scclabs/charts/trainjob \
 | `controller.defaultQueueName` | `""` | 全局默认 LocalQueue；留空不走 Kueue |
 | `controller.enforceDefaultQueue` | `false` | 设为 `true` 时禁止通过 `kueue.x-k8s.io/queue-name=none` 绕过默认队列 |
 | `controller.allowHostNetwork` | `true` | 设为 `false` 时禁止 worker Pod 启用 `hostNetwork` |
+| `controller.strictWorkerSecurity` | `true` | 默认在 worker 容器注入 `allowPrivilegeEscalation=false` 与 `capabilities.drop=[ALL]`（RDMA 时保留 `IPC_LOCK`）；设为 `false` 可兼容需 `chown`/`chmod`/`sshd`/MPI 提权的传统镜像 |
 | `controller.allowedModelNamespaces` | `""` | 允许跨命名空间挂载 `ModelCache` 的白名单（逗号分隔）；留空仅允许同命名空间 |
 | `controller.rdmaResourceName` / `rdmaPerWorker` | `rdma/hca` / `1` | RDMA 扩展资源名与每 worker 数量 |
 | `controller.defaultMasterPort` | `29500` | 默认 `MASTER_PORT` |
@@ -56,7 +57,7 @@ helm upgrade --install trainjob oci://ghcr.io/scclabs/charts/trainjob \
 - **命名空间隔离与 RBAC**：能够创建 `TrainTask` 的用户等价于能在该命名空间运行任意容器并挂载同命名空间 PVC。[`config/rbac/traintask_{admin,editor,viewer}_role.yaml`](../config/rbac/) 提供参考用户角色；`trainjob` Operator 本身拥有集群范围权限，但 ClusterRole **不包含 `secrets`**，不会读取 Secret 内容。
 - **Metrics 端点鉴权 RBAC**：启用 `metrics.secure=true`（默认）且 `rbac.create=true` 时，Chart 通过 [`metrics-auth-rbac.yaml`](../charts/trainjob/templates/metrics-auth-rbac.yaml) 为控制器 ServiceAccount 授予 `authentication.k8s.io/tokenreviews` 与 `authorization.k8s.io/subjectaccessreviews` 的 `create` 权限，保证 Prometheus 抓取鉴权正常生效。
 - **凭据安全**：`envFrom` 引用的 Secret 由 kubelet 在启动 Pod 时注入；切勿将凭据明文写入 `spec.env`。
-- **Worker 安全**：Operator 默认为 worker Pod 注入 `allowPrivilegeEscalation: false`、`privileged: false`、`capabilities.drop: ["ALL"]`、`seccompProfile: RuntimeDefault` 及 `automountServiceAccountToken: false`；仅启用 `HostNetwork` 模式 RDMA（且 `controller.allowHostNetwork=true`）时使用 `hostNetwork`，与 Pod Security `restricted` 冲突时需为训练命名空间放宽策略；建议配置 `controller.workerServiceAccount` 为最小权限账号。
+- **Worker 安全**：Operator 默认（`controller.strictWorkerSecurity=true`）为 worker 容器注入 `privileged: false`、`allowPrivilegeEscalation: false`、`capabilities.drop: ["ALL"]`（启用 RDMA 时保留 `IPC_LOCK`），并为 Pod 注入 `seccompProfile: RuntimeDefault`；仅当未设置 `controller.workerServiceAccount`（使用命名空间 `default` SA）时才设置 `automountServiceAccountToken: false`，显式配置工作账号时保留 IRSA/Workload Identity/API 令牌挂载；需兼容传统 root/MPI 镜像时可设为 `controller.strictWorkerSecurity=false`。仅启用 `HostNetwork` 模式 RDMA（且 `controller.allowHostNetwork=true`）时使用 `hostNetwork`，与 Pod Security `restricted` 冲突时需为训练命名空间放宽策略；建议配置 `controller.workerServiceAccount` 为最小权限账号。
 - **最小权限 RBAC**：控制器对 `nodes` 仅保留只读（`get/list/watch`），对 `nodereports` 仅保留 `create`，对 `traintaskgroups` / `benchmarksuites` 主资源仅保留只读及 `status`/`finalizers` 更新；跨命名空间 `ModelCache` 挂载默认禁止，需通过 `controller.allowedModelNamespaces` 显式授信；仅白名单内的 `kueue.x-k8s.io/*` 与 `workspace.scclabs.dev/*` 元数据允许透传至底层任务。
 - **看板与 Webhook**：只读看板**无内置鉴权**且展示全集群任务摘要，生产环境勿直接暴露公网，应在 Ingress 层加认证或使用 `port-forward`。Webhook 默认 `failurePolicy: Ignore` 以防阻塞任务创建，强校验场景可改为 `Fail`。
 

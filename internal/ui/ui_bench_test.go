@@ -43,8 +43,8 @@ func BenchmarkWriteTasks(b *testing.B) {
 			for i := range n {
 				tk := &trainjobv1alpha1.TrainTask{
 					Spec: trainjobv1alpha1.TrainTaskSpec{
-						Image:   "pytorch:2.5",
-						Command: []string{"python train.py"},
+						Image:   testTrainImage,
+						Command: []string{testTrainCmd},
 						Workers: 2,
 						RunID:   1,
 					},

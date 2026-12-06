@@ -93,6 +93,7 @@ type TrainTaskReconciler struct {
 	DefaultQueueName               string
 	EnforceDefaultQueue            bool
 	DisallowHostNetwork            bool
+	RelaxedWorkerSecurity          bool
 	AllowedModelNamespaces         []string
 	DefaultTTLSecondsAfterFinished *int32
 
@@ -377,16 +378,17 @@ func (r *TrainTaskReconciler) startOrQueue(ctx context.Context, task, effective 
 
 func (r *TrainTaskReconciler) renderOptions() render.Options {
 	return render.Options{
-		GPULabel:            r.GPULabel,
-		GPUTolerationKeys:   r.GPUTolerationKeys,
-		SharedMemoryRatio:   r.SharedMemoryRatio,
-		ServiceAccountName:  r.ServiceAccountName,
-		DefaultQueueName:    r.DefaultQueueName,
-		EnforceDefaultQueue: r.EnforceDefaultQueue,
-		RDMAResourceName:    r.RDMAResourceName,
-		RDMAPerWorker:       r.RDMAPerWorker,
-		DefaultMasterPort:   r.DefaultMasterPort,
-		DisallowHostNetwork: r.DisallowHostNetwork,
+		GPULabel:              r.GPULabel,
+		GPUTolerationKeys:     r.GPUTolerationKeys,
+		SharedMemoryRatio:     r.SharedMemoryRatio,
+		ServiceAccountName:    r.ServiceAccountName,
+		DefaultQueueName:      r.DefaultQueueName,
+		EnforceDefaultQueue:   r.EnforceDefaultQueue,
+		RDMAResourceName:      r.RDMAResourceName,
+		RDMAPerWorker:         r.RDMAPerWorker,
+		DefaultMasterPort:     r.DefaultMasterPort,
+		DisallowHostNetwork:   r.DisallowHostNetwork,
+		RelaxedWorkerSecurity: r.RelaxedWorkerSecurity,
 	}
 }
 

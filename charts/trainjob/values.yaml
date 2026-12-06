@@ -42,6 +42,10 @@ controller:
   # Allow worker pods to enable hostNetwork when RDMA mode is HostNetwork.
   # Set to false on multi-tenant clusters that forbid host networking.
   allowHostNetwork: true
+  # Drop all container capabilities (preserving IPC_LOCK when RDMA is enabled) and
+  # set allowPrivilegeEscalation=false on worker containers. Set to false for
+  # legacy root ML images needing chown/chmod/sshd/MPI escalation.
+  strictWorkerSecurity: true
   # Comma-separated namespaces permitted for cross-namespace ModelCache mounts.
   # Empty restricts spec.modelMounts to the TrainTask's own namespace.
   allowedModelNamespaces: ""

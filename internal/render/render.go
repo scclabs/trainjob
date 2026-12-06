@@ -102,16 +102,17 @@ const (
 
 // Options carries operator-wide defaults injected into every rendered worker.
 type Options struct {
-	GPULabel            string
-	GPUTolerationKeys   []string
-	SharedMemoryRatio   float64
-	ServiceAccountName  string
-	DefaultQueueName    string
-	EnforceDefaultQueue bool
-	RDMAResourceName    string
-	RDMAPerWorker       int32
-	DefaultMasterPort   int32
-	DisallowHostNetwork bool
+	GPULabel              string
+	GPUTolerationKeys     []string
+	SharedMemoryRatio     float64
+	ServiceAccountName    string
+	DefaultQueueName      string
+	EnforceDefaultQueue   bool
+	RDMAResourceName      string
+	RDMAPerWorker         int32
+	DefaultMasterPort     int32
+	DisallowHostNetwork   bool
+	RelaxedWorkerSecurity bool
 }
 
 var (
@@ -420,6 +421,19 @@ func WorkerPodSpec(task *trainjobv1alpha1.TrainTask, r Round, opts Options) core
 		grace = *spec.TerminationGracePeriodSeconds
 	}
 
+	secCtx := &corev1.SecurityContext{
+		Privileged: new(false),
+	}
+	if !opts.RelaxedWorkerSecurity {
+		secCtx.AllowPrivilegeEscalation = new(false)
+		caps := &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}}
+		if rdmaOn {
+			// Preserve CAP_IPC_LOCK so RDMA memory registration works when dropping other capabilities.
+			caps.Add = []corev1.Capability{"IPC_LOCK"}
+		}
+		secCtx.Capabilities = caps
+	}
+
 	container := corev1.Container{
 		Name:                     NodeContainerName,
 		Image:                    spec.Image,
@@ -429,11 +443,7 @@ func WorkerPodSpec(task *trainjobv1alpha1.TrainTask, r Round, opts Options) core
 		Resources:                corev1.ResourceRequirements{Limits: limits, Requests: requests},
 		VolumeMounts:             mounts,
 		TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
-		SecurityContext: &corev1.SecurityContext{
-			Privileged:               new(false),
-			AllowPrivilegeEscalation: new(false),
-			Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
-		},
+		SecurityContext:          secCtx,
 	}
 	if spec.WorkingDir != "" {
 		container.WorkingDir = spec.WorkingDir
@@ -442,7 +452,6 @@ func WorkerPodSpec(task *trainjobv1alpha1.TrainTask, r Round, opts Options) core
 	podSpec := corev1.PodSpec{
 		RestartPolicy:                 corev1.RestartPolicyNever,
 		TerminationGracePeriodSeconds: &grace,
-		AutomountServiceAccountToken:  new(false),
 		ImagePullSecrets:              spec.ImagePullSecrets,
 		SecurityContext: &corev1.PodSecurityContext{
 			SeccompProfile: &corev1.SeccompProfile{
@@ -457,6 +466,10 @@ func WorkerPodSpec(task *trainjobv1alpha1.TrainTask, r Round, opts Options) core
 	}
 	if opts.ServiceAccountName != "" {
 		podSpec.ServiceAccountName = opts.ServiceAccountName
+	} else {
+		// Only suppress token automount for the default ServiceAccount; explicit
+		// worker ServiceAccounts may rely on IRSA / Workload Identity / API tokens.
+		podSpec.AutomountServiceAccountToken = new(false)
 	}
 	if rdmaOn {
 		mode := RDMAModeHostNetwork

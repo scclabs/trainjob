@@ -42,8 +42,9 @@ var emptyStringSlice = []string{}
 
 // Config customizes dashboard rendering options.
 type Config struct {
-	DefaultQueueName string
-	Now              func() time.Time
+	DefaultQueueName    string
+	EnforceDefaultQueue bool
+	Now                 func() time.Time
 }
 
 // Handler returns the dashboard mux with default config.
@@ -101,10 +102,11 @@ func setSecurityHeaders(w http.ResponseWriter) {
 
 // Server is a manager.Runnable that serves the dashboard on a plain HTTP listener.
 type Server struct {
-	Addr             string
-	Reader           client.Reader
-	DefaultQueueName string
-	Log              logr.Logger
+	Addr                string
+	Reader              client.Reader
+	DefaultQueueName    string
+	EnforceDefaultQueue bool
+	Log                 logr.Logger
 }
 
 // NeedLeaderElection reports false: every replica may serve the read-only view.
@@ -113,8 +115,11 @@ func (*Server) NeedLeaderElection() bool { return false }
 // Start implements manager.Runnable.
 func (s *Server) Start(ctx context.Context) error {
 	srv := &http.Server{
-		Addr:              s.Addr,
-		Handler:           HandlerWithConfig(s.Reader, Config{DefaultQueueName: s.DefaultQueueName}),
+		Addr: s.Addr,
+		Handler: HandlerWithConfig(s.Reader, Config{
+			DefaultQueueName:    s.DefaultQueueName,
+			EnforceDefaultQueue: s.EnforceDefaultQueue,
+		}),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	errCh := make(chan error, 1)
@@ -194,7 +199,10 @@ func writeTasks(w http.ResponseWriter, r *http.Request, c client.Reader, cfg Con
 		return list.Items[b].CreationTimestamp.Compare(list.Items[a].CreationTimestamp.Time)
 	})
 
-	renderOpts := render.Options{DefaultQueueName: cfg.DefaultQueueName}
+	renderOpts := render.Options{
+		DefaultQueueName:    cfg.DefaultQueueName,
+		EnforceDefaultQueue: cfg.EnforceDefaultQueue,
+	}
 	views := make([]taskView, len(order))
 	for outIdx, itemIdx := range order {
 		t := &list.Items[itemIdx]

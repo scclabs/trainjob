@@ -25,21 +25,18 @@ import (
 )
 
 func TestWorkerPodSecurityHardening(t *testing.T) {
-	tk := task(2, 8)
-	pod := WorkerPodSpec(tk, Round{RunID: 1, Round: 1}, Options{DisallowHostNetwork: true})
+	// Non-RDMA single worker: strict defaults drop ALL capabilities with no adds,
+	// enforce AllowPrivilegeEscalation=false, and suppress default SA token mount.
+	tkSingle := task(1, 1)
+	pod := WorkerPodSpec(tkSingle, Round{RunID: 1, Round: 1}, Options{DisallowHostNetwork: true})
 
 	if pod.AutomountServiceAccountToken == nil || *pod.AutomountServiceAccountToken {
-		t.Fatalf("AutomountServiceAccountToken = %v, want false", pod.AutomountServiceAccountToken)
+		t.Fatalf("AutomountServiceAccountToken = %v, want false when ServiceAccountName is empty", pod.AutomountServiceAccountToken)
 	}
 	if pod.SecurityContext == nil || pod.SecurityContext.SeccompProfile == nil ||
 		pod.SecurityContext.SeccompProfile.Type != corev1.SeccompProfileTypeRuntimeDefault {
 		t.Fatalf("pod SecurityContext = %+v, want RuntimeDefault seccompProfile", pod.SecurityContext)
 	}
-	if pod.HostNetwork || pod.HostIPC || pod.HostPID {
-		t.Fatalf("host namespaces must be disabled when DisallowHostNetwork=true: net=%v ipc=%v pid=%v",
-			pod.HostNetwork, pod.HostIPC, pod.HostPID)
-	}
-
 	sc := pod.Containers[0].SecurityContext
 	if sc == nil {
 		t.Fatal("container SecurityContext must not be nil")
@@ -50,8 +47,41 @@ func TestWorkerPodSecurityHardening(t *testing.T) {
 	if sc.AllowPrivilegeEscalation == nil || *sc.AllowPrivilegeEscalation {
 		t.Fatalf("AllowPrivilegeEscalation = %v, want false", sc.AllowPrivilegeEscalation)
 	}
-	if sc.Capabilities == nil || !slices.Contains(sc.Capabilities.Drop, corev1.Capability("ALL")) {
-		t.Fatalf("Capabilities = %+v, want ALL dropped", sc.Capabilities)
+	if sc.Capabilities == nil || !slices.Contains(sc.Capabilities.Drop, corev1.Capability("ALL")) || len(sc.Capabilities.Add) != 0 {
+		t.Fatalf("Capabilities = %+v, want ALL dropped and none added for non-RDMA task", sc.Capabilities)
+	}
+
+	// RDMA multi-node worker: DisallowHostNetwork blocks HostNetwork, while strict mode
+	// still preserves IPC_LOCK alongside Drop: ALL for RDMA memory registration.
+	tkRDMA := task(2, 8)
+	rdmaPod := WorkerPodSpec(tkRDMA, Round{RunID: 1, Round: 1}, Options{DisallowHostNetwork: true})
+	if rdmaPod.HostNetwork || rdmaPod.HostIPC || rdmaPod.HostPID {
+		t.Fatalf("host namespaces must be disabled when DisallowHostNetwork=true: net=%v ipc=%v pid=%v",
+			rdmaPod.HostNetwork, rdmaPod.HostIPC, rdmaPod.HostPID)
+	}
+	rdmaSC := rdmaPod.Containers[0].SecurityContext
+	if rdmaSC == nil || rdmaSC.Capabilities == nil ||
+		!slices.Contains(rdmaSC.Capabilities.Drop, corev1.Capability("ALL")) ||
+		!slices.Contains(rdmaSC.Capabilities.Add, corev1.Capability("IPC_LOCK")) {
+		t.Fatalf("RDMA Capabilities = %+v, want Drop ALL + Add IPC_LOCK", rdmaSC)
+	}
+
+	// Explicit ServiceAccountName preserves token automount (e.g. IRSA / Workload Identity).
+	saPod := WorkerPodSpec(tkSingle, Round{RunID: 1, Round: 1}, Options{ServiceAccountName: "irsa-worker"})
+	if saPod.ServiceAccountName != "irsa-worker" || saPod.AutomountServiceAccountToken != nil {
+		t.Fatalf("explicit ServiceAccountName should keep AutomountServiceAccountToken nil: sa=%q automount=%v",
+			saPod.ServiceAccountName, saPod.AutomountServiceAccountToken)
+	}
+
+	// RelaxedWorkerSecurity opts out of AllowPrivilegeEscalation=false and Drop: ALL
+	// for legacy root ML / sshd / MPI images while keeping Privileged=false.
+	relaxedPod := WorkerPodSpec(tkRDMA, Round{RunID: 1, Round: 1}, Options{RelaxedWorkerSecurity: true})
+	relaxedSC := relaxedPod.Containers[0].SecurityContext
+	if relaxedSC == nil || relaxedSC.Privileged == nil || *relaxedSC.Privileged {
+		t.Fatalf("relaxed mode Privileged = %+v, want false", relaxedSC)
+	}
+	if relaxedSC.AllowPrivilegeEscalation != nil || relaxedSC.Capabilities != nil {
+		t.Fatalf("relaxed mode should omit AllowPrivilegeEscalation and Capabilities drop, got %+v", relaxedSC)
 	}
 }
 
