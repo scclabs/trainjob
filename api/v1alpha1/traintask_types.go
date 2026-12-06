@@ -88,18 +88,22 @@ type WorkerResources struct {
 }
 
 // ModelMountSpec references a warmed ModelHub cache to mount read-only.
+// +kubebuilder:validation:XValidation:rule="!has(self.mountPath) || (self.mountPath != '/' && self.mountPath != '/dev/shm' && !self.mountPath.startsWith('/dev/shm/') && !self.mountPath.contains('..'))",message="mountPath must be non-root, non-/dev/shm without '..'"
 type ModelMountSpec struct {
 	// ModelCache is the ModelCache name to mount.
 	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
 	ModelCache string `json:"modelCache"`
 
 	// MountPath is where the cache is mounted; defaults to /models/<modelCache>.
 	// +optional
+	// +kubebuilder:validation:MaxLength=512
 	// +kubebuilder:validation:Pattern=`^/[^ ]*$`
 	MountPath string `json:"mountPath,omitempty"`
 
 	// Namespace of the ModelCache; defaults to the TrainTask namespace.
 	// +optional
+	// +kubebuilder:validation:MaxLength=63
 	Namespace string `json:"namespace,omitempty"`
 }
 
@@ -112,12 +116,16 @@ type ResolvedModelMount struct {
 }
 
 // StorageMount mounts a PVC into every worker.
+// +kubebuilder:validation:XValidation:rule="self.mountPath != '/' && self.mountPath != '/dev/shm' && !self.mountPath.startsWith('/dev/shm/') && !self.mountPath.contains('..')",message="mountPath must be non-root, non-/dev/shm without '..'"
+// +kubebuilder:validation:XValidation:rule="!has(self.subPath) || (!self.subPath.startsWith('/') && !self.subPath.contains('..'))",message="subPath must be relative without '..'"
 type StorageMount struct {
 	// ClaimName is the PVC to mount.
 	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
 	ClaimName string `json:"claimName"`
 
 	// MountPath must be an absolute path.
+	// +kubebuilder:validation:MaxLength=512
 	// +kubebuilder:validation:Pattern=`^/[^ ]*$`
 	MountPath string `json:"mountPath"`
 
@@ -126,6 +134,7 @@ type StorageMount struct {
 	ReadOnly bool `json:"readOnly,omitempty"`
 
 	// SubPath is an optional sub-directory of the volume.
+	// +kubebuilder:validation:MaxLength=512
 	SubPath string `json:"subPath,omitempty"`
 }
 
@@ -216,6 +225,7 @@ type TrainTaskSpec struct {
 	InstanceTypeRef string `json:"instanceTypeRef,omitempty"`
 
 	// WorkingDir sets the container's working directory.
+	// +kubebuilder:validation:MaxLength=512
 	WorkingDir string `json:"workingDir,omitempty"`
 
 	// ImagePullSecrets references secrets in the same namespace for pulling
@@ -375,6 +385,8 @@ type TrainTask struct {
 	// +kubebuilder:validation:XValidation:rule="self.runID != oldSelf.runID || (has(self.env) == has(oldSelf.env) && (!has(self.env) || self.env == oldSelf.env) && has(self.envFrom) == has(oldSelf.envFrom) && (!has(self.envFrom) || self.envFrom == oldSelf.envFrom))",message="env and envFrom can only change with a re-run (increment spec.runID)"
 	// +kubebuilder:validation:XValidation:rule="!has(self.env) || self.env.all(e, !(e.name in ['TASK_ID','RUN_ID','RESTART_COUNT','NNODES','NODE_RANK','MASTER_ADDR','MASTER_PORT']) && !e.name.startsWith('PET_'))",message="spec.env cannot override reserved platform variables or PET_* variables"
 	// +kubebuilder:validation:XValidation:rule="!has(self.envFrom) || self.envFrom.all(s, has(s.configMapRef) != has(s.secretRef))",message="each spec.envFrom entry must set exactly one of configMapRef or secretRef"
+	// +kubebuilder:validation:XValidation:rule="!has(self.workingDir) || self.workingDir == '' || (self.workingDir.startsWith('/') && !self.workingDir.contains('..'))",message="spec.workingDir must be an absolute path without '..'"
+	// +kubebuilder:validation:XValidation:rule="!has(self.instanceTypeRef) || self.instanceTypeRef == '' || (!self.instanceTypeRef.contains('/') && !self.instanceTypeRef.contains('..'))",message="spec.instanceTypeRef must be a valid resource name"
 	Spec   TrainTaskSpec   `json:"spec,omitempty"`
 	Status TrainTaskStatus `json:"status,omitempty"`
 }

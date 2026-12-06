@@ -102,32 +102,68 @@ const (
 
 // Options carries operator-wide defaults injected into every rendered worker.
 type Options struct {
-	GPULabel           string
-	GPUTolerationKeys  []string
-	SharedMemoryRatio  float64
-	ServiceAccountName string
-	DefaultQueueName   string
-	RDMAResourceName   string
-	RDMAPerWorker      int32
-	DefaultMasterPort  int32
+	GPULabel            string
+	GPUTolerationKeys   []string
+	SharedMemoryRatio   float64
+	ServiceAccountName  string
+	DefaultQueueName    string
+	EnforceDefaultQueue bool
+	RDMAResourceName    string
+	RDMAPerWorker       int32
+	DefaultMasterPort   int32
+	DisallowHostNetwork bool
 }
+
+var (
+	allowedKueueLabels = map[string]bool{
+		QueueNameLabel:                           true,
+		"kueue.x-k8s.io/priority-class":          true,
+		"kueue.x-k8s.io/priority":                true,
+		"kueue.x-k8s.io/workload-priority-class": true,
+	}
+	allowedKueueAnnotations = map[string]bool{
+		"kueue.x-k8s.io/priority":                true,
+		"kueue.x-k8s.io/workload-priority-class": true,
+		"kueue.x-k8s.io/max-exec-time-seconds":   true,
+	}
+	allowedWorkspaceLabels = map[string]bool{
+		"workspace.scclabs.dev/name":      true,
+		"workspace.scclabs.dev/project":   true,
+		"workspace.scclabs.dev/workspace": true,
+		"workspace.scclabs.dev/user":      true,
+		LabelRDMA:                         true,
+	}
+)
+
+// IsAllowedKueueLabel reports whether label key k may be supplied by users.
+func IsAllowedKueueLabel(k string) bool { return allowedKueueLabels[k] }
+
+// IsAllowedKueueAnnotation reports whether annotation key k may be supplied by users.
+func IsAllowedKueueAnnotation(k string) bool { return allowedKueueAnnotations[k] }
+
+// IsAllowedWorkspaceLabel reports whether workspace label key k may be supplied by users.
+func IsAllowedWorkspaceLabel(k string) bool { return allowedWorkspaceLabels[k] }
 
 // QueueName returns the Kueue LocalQueue a task is queued through, or "" when
 // queueing is disabled for it. Priority: metadata.labels["kueue.x-k8s.io/queue-name"]
-// ("none" opts out) > operator defaultQueueName.
+// ("none" opts out unless EnforceDefaultQueue is set) > operator defaultQueueName.
 func QueueName(task *trainjobv1alpha1.TrainTask, opts Options) string {
+	defaultQueue := opts.DefaultQueueName
+	if defaultQueue == NoQueue {
+		defaultQueue = ""
+	}
 	if task != nil {
 		if labelQueue := strings.TrimSpace(task.Labels[QueueNameLabel]); labelQueue != "" {
 			if labelQueue == NoQueue {
+				if opts.EnforceDefaultQueue && defaultQueue != "" {
+					return defaultQueue
+				}
 				return ""
 			}
 			return labelQueue
 		}
 	}
-	if opts.DefaultQueueName == NoQueue {
-		return ""
-	}
-	return opts.DefaultQueueName
+	return defaultQueue
 }
 
 // Round carries the values that vary per attempt.
@@ -237,7 +273,7 @@ func ObjectLabels(taskName string, r Round) map[string]string {
 	}
 }
 
-// PropagateChildMetadata extracts workspace/kueue coordination labels and
+// PropagateChildMetadata extracts allowlisted workspace/kueue coordination labels and
 // annotations from a parent group/suite onto child TrainTasks.
 func PropagateChildMetadata(meta *metav1.ObjectMeta, baseLabels map[string]string) (map[string]string, map[string]string) {
 	labels := make(map[string]string, len(baseLabels)+4)
@@ -245,12 +281,12 @@ func PropagateChildMetadata(meta *metav1.ObjectMeta, baseLabels map[string]strin
 	var annotations map[string]string
 	if meta != nil {
 		for k, v := range meta.Labels {
-			if strings.HasPrefix(k, WorkspaceLabelPrefix) || strings.HasPrefix(k, KueuePrefix) {
+			if IsAllowedWorkspaceLabel(k) || IsAllowedKueueLabel(k) {
 				labels[k] = v
 			}
 		}
 		for k, v := range meta.Annotations {
-			if strings.HasPrefix(k, KueuePrefix) {
+			if IsAllowedKueueAnnotation(k) {
 				if annotations == nil {
 					annotations = map[string]string{}
 				}
@@ -393,6 +429,11 @@ func WorkerPodSpec(task *trainjobv1alpha1.TrainTask, r Round, opts Options) core
 		Resources:                corev1.ResourceRequirements{Limits: limits, Requests: requests},
 		VolumeMounts:             mounts,
 		TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
+		SecurityContext: &corev1.SecurityContext{
+			Privileged:               new(false),
+			AllowPrivilegeEscalation: new(false),
+			Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+		},
 	}
 	if spec.WorkingDir != "" {
 		container.WorkingDir = spec.WorkingDir
@@ -401,12 +442,18 @@ func WorkerPodSpec(task *trainjobv1alpha1.TrainTask, r Round, opts Options) core
 	podSpec := corev1.PodSpec{
 		RestartPolicy:                 corev1.RestartPolicyNever,
 		TerminationGracePeriodSeconds: &grace,
+		AutomountServiceAccountToken:  new(false),
 		ImagePullSecrets:              spec.ImagePullSecrets,
-		Containers:                    []corev1.Container{container},
-		Volumes:                       volumes,
-		Affinity:                      affinity(task, r),
-		NodeSelector:                  nodeSelector(spec, opts),
-		Tolerations:                   tolerations(spec, opts),
+		SecurityContext: &corev1.PodSecurityContext{
+			SeccompProfile: &corev1.SeccompProfile{
+				Type: corev1.SeccompProfileTypeRuntimeDefault,
+			},
+		},
+		Containers:   []corev1.Container{container},
+		Volumes:      volumes,
+		Affinity:     affinity(task, r),
+		NodeSelector: nodeSelector(spec, opts),
+		Tolerations:  tolerations(spec, opts),
 	}
 	if opts.ServiceAccountName != "" {
 		podSpec.ServiceAccountName = opts.ServiceAccountName
@@ -424,7 +471,7 @@ func WorkerPodSpec(task *trainjobv1alpha1.TrainTask, r Round, opts Options) core
 				podSpec.NodeSelector[LabelRDMA] = rdmaLabelTrue
 			}
 		}
-		if mode == RDMAModeHostNetwork {
+		if mode == RDMAModeHostNetwork && !opts.DisallowHostNetwork {
 			podSpec.HostNetwork = true
 			podSpec.DNSPolicy = corev1.DNSClusterFirstWithHostNet
 		}
@@ -515,26 +562,25 @@ func appendStorage(volumes []corev1.Volume, mounts []corev1.VolumeMount,
 // mergeEnv lets user variables override non-reserved platform defaults (such as
 // TORCH_NCCL_ASYNC_ERROR_HANDLING); reserved and PET_* names are ignored.
 func mergeEnv(base, user []corev1.EnvVar) []corev1.EnvVar {
-	reserved := map[string]bool{
-		"TASK_ID": true, "RUN_ID": true, "RESTART_COUNT": true,
-		"NNODES": true, "NODE_RANK": true, "MASTER_ADDR": true, "MASTER_PORT": true,
+	out := make([]corev1.EnvVar, len(base), len(base)+len(user))
+	copy(out, base)
+	if len(user) == 0 {
+		return out
 	}
-	out := append([]corev1.EnvVar{}, base...)
+	indexByName := make(map[string]int, len(out))
+	for i := range out {
+		indexByName[out[i].Name] = i
+	}
 	for _, e := range user {
-		if reserved[e.Name] || strings.HasPrefix(e.Name, "PET_") {
+		if naming.IsReservedEnv(e.Name) {
 			continue
 		}
-		replaced := false
-		for i := range out {
-			if out[i].Name == e.Name {
-				out[i] = e
-				replaced = true
-				break
-			}
+		if idx, exists := indexByName[e.Name]; exists {
+			out[idx] = e
+			continue
 		}
-		if !replaced {
-			out = append(out, e)
-		}
+		indexByName[e.Name] = len(out)
+		out = append(out, e)
 	}
 	return out
 }
@@ -644,7 +690,7 @@ func propagatedLabels(task *trainjobv1alpha1.TrainTask, owned map[string]string)
 			if k == QueueNameLabel && strings.TrimSpace(v) == NoQueue {
 				continue
 			}
-			if strings.HasPrefix(k, WorkspaceLabelPrefix) || strings.HasPrefix(k, KueuePrefix) {
+			if IsAllowedWorkspaceLabel(k) || IsAllowedKueueLabel(k) {
 				out[k] = v
 			}
 		}
@@ -662,7 +708,7 @@ func propagatedAnnotations(task *trainjobv1alpha1.TrainTask) map[string]string {
 	}
 	var out map[string]string
 	for k, v := range task.Annotations {
-		if strings.HasPrefix(k, KueuePrefix) {
+		if IsAllowedKueueAnnotation(k) {
 			if out == nil {
 				out = map[string]string{}
 			}

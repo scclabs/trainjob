@@ -42,12 +42,12 @@ spec:
       mountPath: /datasets
       readOnly: true                # 只读数据集推荐显式设 readOnly: true
   modelMounts:
-    - modelCache: qwen2-bf16-cache  # 同命名空间（或指定 namespace）ModelCache
+    - modelCache: qwen2-bf16-cache  # 同命名空间（或白名单允许的公共命名空间）ModelCache
       mountPath: /models/qwen2      # 省略则默认 /models/<modelCache>
 ```
 
-- `modelMounts` 挂载为只读；缓存未就绪时任务挂起在 `ModelMountsReady=False`。
-- `modelMounts` 与 `sharedStorage` 之间路径相等或互相嵌套时会以 `MountPathConflict` 挂起；与 `/dev/shm` 重叠时以 `InvalidMountPath` 挂起。
+- `modelMounts` 挂载为只读；缓存未就绪时任务挂起在 `ModelMountsReady=False`。跨命名空间引用需通过 `--allowed-model-namespaces` 显式放行，默认仅允许同命名空间（越权时挂起在 `CrossNamespaceModelMountForbidden`）。
+- `modelMounts` 与 `sharedStorage` 之间路径相等或互相嵌套时会以 `MountPathConflict` 挂起；与 `/dev/shm` 重叠时以 `InvalidMountPath` 挂起；`subPath` 禁止绝对路径或 `..` 遍历。
 
 ### 环境变量与密钥
 
@@ -105,7 +105,7 @@ spec:
 | `rdma` | *bool | 自动 | `workers > 1 && gpusPerWorker >= 8` 时默认开启 |
 | `masterPort` | int32 | `29500` | `1024–65535`，默认取 `--default-master-port` |
 | `terminationGracePeriodSeconds` | int64 | `30` | `0–3600` |
-| `ttlSecondsAfterFinished` | int32 | `-1`（禁用） | `>= 0` 时结束后自动清理底层 `TrainJob`/`TrainingRuntime`/Pod |
+| `ttlSecondsAfterFinished` | int32 | —（回退 `-1`） | `>= 0` 时结束后自动清理底层 `TrainJob`/`TrainingRuntime`/Pod；未设取 `--default-ttl-seconds-after-finished` |
 | `faultTolerance.autoRestart` | bool | `true` | `false` 时三种重试预算均视为 `0` |
 | `faultTolerance.maxRestarts` | int32 | `10` | `0–100`（`ExitCode` / `StartupCheckFailed`） |
 | `faultTolerance.maxNodeFailures` | int32 | `20` | `0–1000`（`NodeFailure`，不消耗 `maxRestarts`） |

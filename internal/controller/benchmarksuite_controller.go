@@ -29,13 +29,16 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	ctrlcontroller "sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	trainjobv1alpha1 "github.com/scclabs/trainjob/api/v1alpha1"
 	"github.com/scclabs/trainjob/internal/render"
 	"github.com/scclabs/trainjob/pkg/benchmark"
+	"github.com/scclabs/trainjob/pkg/sweep"
 )
 
 const (
@@ -51,11 +54,13 @@ type PodLogReader func(ctx context.Context, namespace, podName, container string
 // BenchmarkSuiteReconciler drives a worker-count scaling BenchmarkSuite.
 type BenchmarkSuiteReconciler struct {
 	client.Client
-	Scheme    *runtime.Scheme
-	LogReader PodLogReader
+	Scheme                  *runtime.Scheme
+	LogReader               PodLogReader
+	UseFieldIndex           bool
+	MaxConcurrentReconciles int
 }
 
-// +kubebuilder:rbac:groups=trainjob.scclabs.dev,resources=benchmarksuites,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=trainjob.scclabs.dev,resources=benchmarksuites,verbs=get;list;watch
 // +kubebuilder:rbac:groups=trainjob.scclabs.dev,resources=benchmarksuites/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=trainjob.scclabs.dev,resources=benchmarksuites/finalizers,verbs=update
 // +kubebuilder:rbac:groups="",resources=pods/log,verbs=get
@@ -77,23 +82,19 @@ func (r *BenchmarkSuiteReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 
 	counts := sortedUniqueCounts(suite.Spec.WorkerCounts)
 	if len(counts) == 0 {
-		suite.Status.Phase = trainjobv1alpha1.BenchmarkPhaseFailed
-		meta.SetStatusCondition(&suite.Status.Conditions, metav1.Condition{
-			Type:               condBenchmarkReady,
-			Status:             metav1.ConditionFalse,
-			Reason:             "InvalidSpec",
-			Message:            "workerCounts must not be empty",
-			ObservedGeneration: suite.Generation,
-		})
-		return ctrl.Result{}, r.updateSuiteStatus(ctx, origStatus, &suite)
+		return ctrl.Result{}, r.failInvalidSuite(ctx, origStatus, &suite, "workerCounts must not be empty")
+	}
+	if err := validateSuiteTemplate(&suite.Spec.Template); err != nil {
+		return ctrl.Result{}, r.failInvalidSuite(ctx, origStatus, &suite, err.Error())
 	}
 
-	if err := r.pruneStepsOutsideCounts(ctx, &suite, counts); err != nil {
+	tasksByName, err := r.pruneStepsOutsideCounts(ctx, &suite, counts)
+	if err != nil {
 		return ctrl.Result{}, err
 	}
 
 	if suite.Spec.Suspend {
-		if err := r.pauseActiveStep(ctx, &suite, counts); err != nil {
+		if err := r.pauseActiveStep(ctx, tasksByName, &suite, counts); err != nil {
 			return ctrl.Result{}, err
 		}
 		suite.Status.Phase = trainjobv1alpha1.BenchmarkPhaseSuspended
@@ -144,7 +145,7 @@ func (r *BenchmarkSuiteReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	taskName := benchmark.StepTaskName(suite.Name, targetWorkers)
 
 	var child trainjobv1alpha1.TrainTask
-	err := r.Get(ctx, types.NamespacedName{Namespace: suite.Namespace, Name: taskName}, &child)
+	err = r.Get(ctx, types.NamespacedName{Namespace: suite.Namespace, Name: taskName}, &child)
 	if apierrors.IsNotFound(err) {
 		desired := buildStepTrainTask(&suite, targetWorkers, taskName)
 		if err := controllerutil.SetControllerReference(&suite, desired, r.Scheme); err != nil {
@@ -235,11 +236,36 @@ func (r *BenchmarkSuiteReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	return ctrl.Result{RequeueAfter: time.Millisecond}, nil
 }
 
+func (r *BenchmarkSuiteReconciler) failInvalidSuite(
+	ctx context.Context,
+	origStatus *trainjobv1alpha1.BenchmarkSuiteStatus,
+	suite *trainjobv1alpha1.BenchmarkSuite,
+	message string,
+) error {
+	suite.Status.Phase = trainjobv1alpha1.BenchmarkPhaseFailed
+	meta.SetStatusCondition(&suite.Status.Conditions, metav1.Condition{
+		Type:               condBenchmarkReady,
+		Status:             metav1.ConditionFalse,
+		Reason:             "InvalidSpec",
+		Message:            message,
+		ObservedGeneration: suite.Generation,
+	})
+	return r.updateSuiteStatus(ctx, origStatus, suite)
+}
+
+func validateSuiteTemplate(tmpl *trainjobv1alpha1.TrainTaskSpec) error {
+	spec := *tmpl
+	if len(spec.Command) == 0 {
+		spec.Command = benchmark.DefaultCommand()
+	}
+	return sweep.ValidateTrialSpec(spec)
+}
+
 func (r *BenchmarkSuiteReconciler) pruneStepsOutsideCounts(
 	ctx context.Context,
 	suite *trainjobv1alpha1.BenchmarkSuite,
 	counts []int32,
-) error {
+) (map[string]*trainjobv1alpha1.TrainTask, error) {
 	logger := log.FromContext(ctx)
 
 	desired := make(map[string]struct{}, len(counts))
@@ -250,21 +276,28 @@ func (r *BenchmarkSuiteReconciler) pruneStepsOutsideCounts(
 	}
 
 	var tasks trainjobv1alpha1.TrainTaskList
-	if err := r.List(ctx, &tasks, client.InNamespace(suite.Namespace),
-		client.MatchingLabels{BenchmarkSuiteLabel: suite.Name}); err != nil {
-		return err
+	listOpts := []client.ListOption{client.InNamespace(suite.Namespace)}
+	if r.UseFieldIndex {
+		listOpts = append(listOpts, client.MatchingFields{BenchmarkSuiteIndexField: suite.Name})
+	} else {
+		listOpts = append(listOpts, client.MatchingLabels{BenchmarkSuiteLabel: suite.Name})
 	}
+	if err := r.List(ctx, &tasks, listOpts...); err != nil {
+		return nil, err
+	}
+	byName := make(map[string]*trainjobv1alpha1.TrainTask, len(tasks.Items))
 	changed := false
 	for i := range tasks.Items {
 		tk := &tasks.Items[i]
 		if _, ok := desired[tk.Name]; ok {
+			byName[tk.Name] = tk
 			continue
 		}
 		if !metav1.IsControlledBy(tk, suite) {
 			continue
 		}
 		if err := r.Delete(ctx, tk); err != nil && !apierrors.IsNotFound(err) {
-			return err
+			return nil, err
 		}
 		changed = true
 		logger.V(1).Info("Pruned benchmark step TrainTask outside workerCounts",
@@ -284,27 +317,24 @@ func (r *BenchmarkSuiteReconciler) pruneStepsOutsideCounts(
 	if changed {
 		recomputeBenchmarkAggregates(suite)
 	}
-	return nil
+	return byName, nil
 }
 
 func (r *BenchmarkSuiteReconciler) pauseActiveStep(
 	ctx context.Context,
+	tasksByName map[string]*trainjobv1alpha1.TrainTask,
 	suite *trainjobv1alpha1.BenchmarkSuite,
 	counts []int32,
 ) error {
 	for _, w := range counts {
 		taskName := benchmark.StepTaskName(suite.Name, w)
-		var child trainjobv1alpha1.TrainTask
-		err := r.Get(ctx, types.NamespacedName{Namespace: suite.Namespace, Name: taskName}, &child)
-		if apierrors.IsNotFound(err) {
+		child, ok := tasksByName[taskName]
+		if !ok || child == nil {
 			continue
-		}
-		if err != nil {
-			return err
 		}
 		if !child.Status.Phase.IsTerminal() && child.Spec.WantsRunning() {
 			applyRunControl(&child.Spec, false)
-			if err := r.Update(ctx, &child); err != nil {
+			if err := r.Update(ctx, child); err != nil {
 				return err
 			}
 		}
@@ -490,9 +520,24 @@ func equalSuiteStatus(a, b *trainjobv1alpha1.BenchmarkSuiteStatus) bool {
 
 // SetupWithManager registers the BenchmarkSuite controller.
 func (r *BenchmarkSuiteReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	if err := mgr.GetFieldIndexer().IndexField(
+		context.Background(),
+		&trainjobv1alpha1.TrainTask{},
+		BenchmarkSuiteIndexField,
+		ExtractBenchmarkSuiteLabel,
+	); err != nil {
+		return err
+	}
+	r.UseFieldIndex = true
+
+	workers := r.MaxConcurrentReconciles
+	if workers <= 0 {
+		workers = 2
+	}
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&trainjobv1alpha1.BenchmarkSuite{}).
-		Owns(&trainjobv1alpha1.TrainTask{}).
+		For(&trainjobv1alpha1.BenchmarkSuite{}, builder.WithPredicates(specOrDeletionPredicate())).
+		Owns(&trainjobv1alpha1.TrainTask{}, builder.WithPredicates(benchmarkChildEventPredicate())).
+		WithOptions(ctrlcontroller.Options{MaxConcurrentReconciles: workers}).
 		Named("benchmarksuite").
 		Complete(r)
 }

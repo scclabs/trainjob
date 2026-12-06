@@ -26,7 +26,12 @@ import (
 	trainjobv1alpha1 "github.com/scclabs/trainjob/api/v1alpha1"
 )
 
-const testTaskName = "nccl"
+const (
+	testTaskName                = "nccl"
+	testWorkspaceNameLabel      = "workspace.scclabs.dev/name"
+	testPriorityClassAnnotation = "kueue.x-k8s.io/workload-priority-class"
+	testDataClaim               = "data"
+)
 
 func task(workers, gpus int32) *trainjobv1alpha1.TrainTask {
 	return &trainjobv1alpha1.TrainTask{
@@ -224,7 +229,7 @@ func TestWorkerAntiAffinityAndExclusion(t *testing.T) {
 func TestStorageMounts(t *testing.T) {
 	tk := task(1, 1)
 	tk.Spec.SharedStorage = []trainjobv1alpha1.StorageMount{
-		{ClaimName: "data", MountPath: "/data"},
+		{ClaimName: testDataClaim, MountPath: "/data"},
 		{ClaimName: "pub", MountPath: "/public", ReadOnly: true},
 	}
 	pod := WorkerPodSpec(tk, Round{RunID: 1, Round: 1}, Options{})
@@ -411,29 +416,29 @@ func TestWorkspaceLabelsAndInstanceTypePropagation(t *testing.T) {
 	)
 	tk := task(2, 4)
 	tk.Labels = map[string]string{
-		"workspace.scclabs.dev/name": wsName,
-		QueueNameLabel:               "gpu-queue",
-		"unrelated.example/key":      "skip",
+		testWorkspaceNameLabel:  wsName,
+		QueueNameLabel:          "gpu-queue",
+		"unrelated.example/key": "skip",
 	}
 	tk.Annotations = map[string]string{
-		"kueue.x-k8s.io/workload-priority-class": prioName,
-		"unrelated.example/ann":                  "skip",
+		testPriorityClassAnnotation: prioName,
+		"unrelated.example/ann":     "skip",
 	}
 	tk.Spec.InstanceTypeRef = instType
 
 	round := Round{RunID: 1, Round: 1}
 	rt := TrainingRuntime(tk, round, Options{})
 	podMeta := rt.Spec.Template.Spec.ReplicatedJobs[0].Template.Spec.Template.ObjectMeta
-	if rt.Labels["workspace.scclabs.dev/name"] != wsName || rt.Labels[LabelInstanceType] != instType {
+	if rt.Labels[testWorkspaceNameLabel] != wsName || rt.Labels[LabelInstanceType] != instType {
 		t.Fatalf("runtime labels missing workspace/instanceType: %+v", rt.Labels)
 	}
 	if _, ok := rt.Labels["unrelated.example/key"]; ok {
 		t.Fatalf("unexpected unrelated label propagated: %+v", rt.Labels)
 	}
-	if podMeta.Labels[LabelInstanceType] != instType || podMeta.Labels["workspace.scclabs.dev/name"] != wsName {
+	if podMeta.Labels[LabelInstanceType] != instType || podMeta.Labels[testWorkspaceNameLabel] != wsName {
 		t.Fatalf("pod template labels = %+v", podMeta.Labels)
 	}
-	if podMeta.Annotations["kueue.x-k8s.io/workload-priority-class"] != prioName {
+	if podMeta.Annotations[testPriorityClassAnnotation] != prioName {
 		t.Fatalf("pod annotations = %+v", podMeta.Annotations)
 	}
 	if _, ok := podMeta.Annotations["unrelated.example/ann"]; ok {
@@ -444,7 +449,7 @@ func TestWorkspaceLabelsAndInstanceTypePropagation(t *testing.T) {
 	if tj.Labels[QueueNameLabel] != "gpu-queue" || tj.Labels[LabelInstanceType] != instType {
 		t.Fatalf("TrainJob labels = %+v", tj.Labels)
 	}
-	if tj.Annotations["kueue.x-k8s.io/workload-priority-class"] != prioName {
+	if tj.Annotations[testPriorityClassAnnotation] != prioName {
 		t.Fatalf("TrainJob annotations = %+v", tj.Annotations)
 	}
 }

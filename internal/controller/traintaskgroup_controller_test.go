@@ -58,7 +58,7 @@ func TestTrainTaskGroupMaxParallelismAndSuspend(t *testing.T) {
 			MaxParallelism: &maxParallel,
 			Template: trainjobv1alpha1.TrainTaskSpec{
 				Image:           sweepImage,
-				Command:         []string{"python train.py"},
+				Command:         []string{testTrainCommand},
 				InstanceTypeRef: instanceType,
 			},
 			Sweep: &trainjobv1alpha1.TrainSweepSpec{

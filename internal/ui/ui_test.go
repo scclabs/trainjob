@@ -50,6 +50,16 @@ func TestHealthzAndIndex(t *testing.T) {
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "TrainJob") {
 		t.Fatalf("/ unexpected response: %d", rec.Code)
 	}
+	if rec.Header().Get("X-Content-Type-Options") != "nosniff" || rec.Header().Get("X-Frame-Options") != "DENY" {
+		t.Fatalf("missing security headers: %+v", rec.Header())
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/api/tasks", nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("POST /api/tasks = %d, want 405", rec.Code)
+	}
 }
 
 func TestAPITasksLiveMeteringAndDefaultQueue(t *testing.T) {

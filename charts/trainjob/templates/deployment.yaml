@@ -51,6 +51,11 @@ spec:
             {{- if .Values.controller.defaultQueueName }}
             - --default-queue-name={{ .Values.controller.defaultQueueName }}
             {{- end }}
+            - --enforce-default-queue={{ .Values.controller.enforceDefaultQueue }}
+            - --allow-host-network={{ .Values.controller.allowHostNetwork }}
+            {{- if .Values.controller.allowedModelNamespaces }}
+            - {{ printf "--allowed-model-namespaces=%s" .Values.controller.allowedModelNamespaces | quote }}
+            {{- end }}
             - --rdma-resource-name={{ .Values.controller.rdmaResourceName }}
             - --rdma-per-worker={{ .Values.controller.rdmaPerWorker }}
             - --default-master-port={{ .Values.controller.defaultMasterPort }}
@@ -64,6 +69,11 @@ spec:
             - {{ printf "--unhealthy-node-taints=%s" .Values.controller.unhealthyNodeTaints | quote }}
             {{- end }}
             - --enable-node-reporting={{ .Values.controller.enableNodeReporting }}
+            - --kube-api-qps={{ .Values.controller.kubeAPIQPS }}
+            - --kube-api-burst={{ .Values.controller.kubeAPIBurst }}
+            - --concurrent-traintask-reconciles={{ .Values.controller.concurrentTrainTaskReconciles }}
+            - --concurrent-group-reconciles={{ .Values.controller.concurrentGroupReconciles }}
+            - --concurrent-benchmark-reconciles={{ .Values.controller.concurrentBenchmarkReconciles }}
             {{- if .Values.metrics.enabled }}
             - --metrics-bind-address=:{{ .Values.metrics.port }}
             - --metrics-secure={{ .Values.metrics.secure }}

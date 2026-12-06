@@ -1,0 +1,71 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package render
+
+import (
+	"fmt"
+	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+
+	trainjobv1alpha1 "github.com/scclabs/trainjob/api/v1alpha1"
+)
+
+func BenchmarkTrainingRuntimeAndTrainJob(b *testing.B) {
+	env := make([]corev1.EnvVar, 0, 64)
+	for i := range 64 {
+		env = append(env, corev1.EnvVar{Name: fmt.Sprintf("VAR_%02d", i), Value: "val"})
+	}
+	tk := &trainjobv1alpha1.TrainTask{
+		Spec: trainjobv1alpha1.TrainTaskSpec{
+			Image:   "example/train:v1",
+			Command: []string{"python train.py"},
+			Workers: 8,
+			Resources: trainjobv1alpha1.WorkerResources{
+				GPUsPerWorker: 8,
+				CPU:           "64",
+				Memory:        "512Gi",
+			},
+			Env: env,
+			SharedStorage: []trainjobv1alpha1.StorageMount{
+				{ClaimName: testDataClaim, MountPath: "/data"},
+				{ClaimName: "ckpt", MountPath: "/ckpt"},
+			},
+		},
+	}
+	tk.Name = "bench-task"
+	tk.Namespace = "bench-ns"
+	tk.Labels = map[string]string{
+		QueueNameLabel:         "gpu-q",
+		testWorkspaceNameLabel: "ws-1",
+	}
+	tk.Annotations = map[string]string{
+		testPriorityClassAnnotation: "high",
+	}
+	round := Round{RunID: 1, Round: 1, ExcludedNodes: []string{"bad-1", "bad-2"}}
+	opts := Options{GPULabel: GPULabel, SharedMemoryRatio: 0.5}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		rt := TrainingRuntime(tk, round, opts)
+		tj := TrainJob(tk, round, opts)
+		if rt == nil || tj == nil {
+			b.Fatal("unexpected nil")
+		}
+	}
+}

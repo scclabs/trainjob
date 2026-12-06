@@ -26,7 +26,6 @@ import (
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -36,9 +35,11 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	ctrlcontroller "sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/recorder"
 	jobsetv1alpha2 "sigs.k8s.io/jobset/api/jobset/v1alpha2"
@@ -90,6 +91,9 @@ type TrainTaskReconciler struct {
 	RDMAPerWorker                  int32
 	DefaultMasterPort              int32
 	DefaultQueueName               string
+	EnforceDefaultQueue            bool
+	DisallowHostNetwork            bool
+	AllowedModelNamespaces         []string
 	DefaultTTLSecondsAfterFinished *int32
 
 	UnhealthyNodeConditions []NodeConditionRule
@@ -101,16 +105,19 @@ type TrainTaskReconciler struct {
 	// UseFieldIndex enables O(1) indexed lookups when registered with a Manager.
 	UseFieldIndex bool
 
+	// MaxConcurrentReconciles bounds parallel TrainTask reconciles (defaults to 16 in SetupWithManager).
+	MaxConcurrentReconciles int
+
 	// Now is overridable for tests.
 	Now func() time.Time
 }
 
-// +kubebuilder:rbac:groups=trainjob.scclabs.dev,resources=traintasks,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=trainjob.scclabs.dev,resources=traintasks,verbs=get;list;watch;create;update;delete
 // +kubebuilder:rbac:groups=trainjob.scclabs.dev,resources=traintasks/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=trainjob.scclabs.dev,resources=traintasks/finalizers,verbs=update
-// +kubebuilder:rbac:groups=trainer.kubeflow.org,resources=trainjobs,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=trainer.kubeflow.org,resources=trainjobs/status,verbs=get;list;watch
-// +kubebuilder:rbac:groups=trainer.kubeflow.org,resources=trainingruntimes,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=trainer.kubeflow.org,resources=trainjobs,verbs=get;list;watch;create;delete
+// +kubebuilder:rbac:groups=trainer.kubeflow.org,resources=trainjobs/status,verbs=get
+// +kubebuilder:rbac:groups=trainer.kubeflow.org,resources=trainingruntimes,verbs=get;list;watch;create;delete
 // +kubebuilder:rbac:groups=jobset.x-k8s.io,resources=jobsets,verbs=get;list;watch
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch
@@ -325,8 +332,13 @@ func (r *TrainTaskReconciler) roundNameAvailable(ctx context.Context,
 	}
 
 	var jobs batchv1.JobList
-	if err := r.List(ctx, &jobs, client.InNamespace(task.Namespace),
-		client.MatchingLabels{"jobset.sigs.k8s.io/jobset-name": name}); err != nil {
+	listOpts := []client.ListOption{client.InNamespace(task.Namespace)}
+	if r.UseFieldIndex {
+		listOpts = append(listOpts, client.MatchingFields{JobSetNameIndexField: name})
+	} else {
+		listOpts = append(listOpts, client.MatchingLabels{"jobset.sigs.k8s.io/jobset-name": name})
+	}
+	if err := r.List(ctx, &jobs, listOpts...); err != nil {
 		return false, err
 	}
 	return len(jobs.Items) == 0, nil
@@ -365,14 +377,16 @@ func (r *TrainTaskReconciler) startOrQueue(ctx context.Context, task, effective 
 
 func (r *TrainTaskReconciler) renderOptions() render.Options {
 	return render.Options{
-		GPULabel:           r.GPULabel,
-		GPUTolerationKeys:  r.GPUTolerationKeys,
-		SharedMemoryRatio:  r.SharedMemoryRatio,
-		ServiceAccountName: r.ServiceAccountName,
-		DefaultQueueName:   r.DefaultQueueName,
-		RDMAResourceName:   r.RDMAResourceName,
-		RDMAPerWorker:      r.RDMAPerWorker,
-		DefaultMasterPort:  r.DefaultMasterPort,
+		GPULabel:            r.GPULabel,
+		GPUTolerationKeys:   r.GPUTolerationKeys,
+		SharedMemoryRatio:   r.SharedMemoryRatio,
+		ServiceAccountName:  r.ServiceAccountName,
+		DefaultQueueName:    r.DefaultQueueName,
+		EnforceDefaultQueue: r.EnforceDefaultQueue,
+		RDMAResourceName:    r.RDMAResourceName,
+		RDMAPerWorker:       r.RDMAPerWorker,
+		DefaultMasterPort:   r.DefaultMasterPort,
+		DisallowHostNetwork: r.DisallowHostNetwork,
 	}
 }
 
@@ -717,9 +731,15 @@ func (r *TrainTaskReconciler) maybeCleanupTTL(ctx context.Context, task *trainjo
 func (r *TrainTaskReconciler) beginRun(ctx context.Context, task *trainjobv1alpha1.TrainTask, delta *roundMetricDelta) error {
 	oldRun := task.Status.RunID
 
+	listOpts := []client.ListOption{client.InNamespace(task.Namespace)}
+	if r.UseFieldIndex {
+		listOpts = append(listOpts, client.MatchingFields{TaskLabelIndexField: task.Name})
+	} else {
+		listOpts = append(listOpts, client.MatchingLabels{taskLabel: task.Name})
+	}
+
 	var tjs trainerv1alpha1.TrainJobList
-	if err := r.List(ctx, &tjs, client.InNamespace(task.Namespace),
-		client.MatchingLabels{taskLabel: task.Name}); err != nil {
+	if err := r.List(ctx, &tjs, listOpts...); err != nil {
 		return err
 	}
 	for i := range tjs.Items {
@@ -732,8 +752,7 @@ func (r *TrainTaskReconciler) beginRun(ctx context.Context, task *trainjobv1alph
 	}
 
 	var rts trainerv1alpha1.TrainingRuntimeList
-	if err := r.List(ctx, &rts, client.InNamespace(task.Namespace),
-		client.MatchingLabels{taskLabel: task.Name}); err != nil {
+	if err := r.List(ctx, &rts, listOpts...); err != nil {
 		return err
 	}
 	for i := range rts.Items {
@@ -804,11 +823,18 @@ func (r *TrainTaskReconciler) roundPods(ctx context.Context, task *trainjobv1alp
 		return nil, err
 	}
 
+	roundStr := strconv.Itoa(int(round.Round))
 	var pods corev1.PodList
-	if err := r.List(ctx, &pods, client.InNamespace(task.Namespace), client.MatchingLabels{
-		taskLabel:  task.Name,
-		roundLabel: strconv.Itoa(int(round.Round)),
-	}); err != nil {
+	listOpts := []client.ListOption{client.InNamespace(task.Namespace)}
+	if r.UseFieldIndex {
+		listOpts = append(listOpts, client.MatchingFields{PodTaskRoundIndexField: task.Name + "/" + roundStr})
+	} else {
+		listOpts = append(listOpts, client.MatchingLabels{
+			taskLabel:  task.Name,
+			roundLabel: roundStr,
+		})
+	}
+	if err := r.List(ctx, &pods, listOpts...); err != nil {
 		return nil, err
 	}
 	wantRun := strconv.Itoa(int(round.RunID))
@@ -888,14 +914,15 @@ func (r *TrainTaskReconciler) updateStartingStep(task *trainjobv1alpha1.TrainTas
 	task.Status.Message = fmt.Sprintf("启动中：%s", step)
 }
 
+var startingStepOrder = map[string]int{
+	trainjobv1alpha1.StepAllocatingResources: 0,
+	trainjobv1alpha1.StepMountingStorage:     1,
+	trainjobv1alpha1.StepPullingImage:        2,
+	trainjobv1alpha1.StepStartingContainers:  3,
+}
+
 func laterStep(cur, next string) string {
-	order := map[string]int{
-		trainjobv1alpha1.StepAllocatingResources: 0,
-		trainjobv1alpha1.StepMountingStorage:     1,
-		trainjobv1alpha1.StepPullingImage:        2,
-		trainjobv1alpha1.StepStartingContainers:  3,
-	}
-	if order[next] > order[cur] {
+	if startingStepOrder[next] > startingStepOrder[cur] {
 		return next
 	}
 	return cur
@@ -963,11 +990,16 @@ func (r *TrainTaskReconciler) enrichTerminalFailure(ctx context.Context, task *t
 func (r *TrainTaskReconciler) excludeUnhealthyPodNodes(ctx context.Context, task *trainjobv1alpha1.TrainTask,
 	pods []corev1.Pod, now time.Time, delta *roundMetricDelta) bool {
 	foundUnhealthy := false
+	seen := make(map[string]struct{}, len(pods))
 	for i := range pods {
 		nodeName := pods[i].Spec.NodeName
 		if nodeName == "" {
 			continue
 		}
+		if _, done := seen[nodeName]; done {
+			continue
+		}
+		seen[nodeName] = struct{}{}
 		var node corev1.Node
 		if err := r.Get(ctx, types.NamespacedName{Name: nodeName}, &node); err != nil {
 			if apierrors.IsNotFound(err) {
@@ -1189,7 +1221,11 @@ func (r *TrainTaskReconciler) applyReportAction(
 		if !hasID || strings.TrimSpace(target) == "" {
 			return false, ctrl.Result{}
 		}
-		nodeName = strings.TrimSpace(target)
+		candidate := strings.TrimSpace(target)
+		if !taskHasWorkerOnNode(task, candidate) {
+			return false, ctrl.Result{}
+		}
+		nodeName = candidate
 	case "report-worker":
 		idxStr, _, hasID := strings.Cut(arg, ":")
 		if !hasID {
@@ -1282,16 +1318,94 @@ func (r *TrainTaskReconciler) now() time.Time {
 	return time.Now()
 }
 
+func taskHasWorkerOnNode(task *trainjobv1alpha1.TrainTask, nodeName string) bool {
+	for _, w := range task.Status.Workers {
+		if w.Node == nodeName {
+			return true
+		}
+	}
+	return false
+}
+
+func equalTimePtr(a, b *metav1.Time) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Time.Equal(b.Time)
+}
+
+func equalResourcesPtr(a, b *trainjobv1alpha1.WorkerResources) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+func equalSegments(a, b []trainjobv1alpha1.RunSegment) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		sa, sb := &a[i], &b[i]
+		if sa.RunID != sb.RunID ||
+			sa.Round != sb.Round ||
+			sa.EndReason != sb.EndReason ||
+			sa.MeteredSeconds != sb.MeteredSeconds ||
+			sa.Workers != sb.Workers ||
+			sa.GPUsPerWorker != sb.GPUsPerWorker ||
+			!equalTimePtr(sa.StartedAt, sb.StartedAt) ||
+			!equalTimePtr(sa.EndedAt, sb.EndedAt) {
+			return false
+		}
+	}
+	return true
+}
+
+func equalStatusScalars(a, b *trainjobv1alpha1.TrainTaskStatus) bool {
+	return a.Phase == b.Phase &&
+		a.Message == b.Message &&
+		a.Reason == b.Reason &&
+		a.StartingStep == b.StartingStep &&
+		a.RunID == b.RunID &&
+		a.Round == b.Round &&
+		a.StartedRound == b.StartedRound &&
+		a.RestartCount == b.RestartCount &&
+		a.PreemptionCount == b.PreemptionCount &&
+		a.NodeFailureCount == b.NodeFailureCount &&
+		a.MaxRestarts == b.MaxRestarts &&
+		a.MaxPreemptions == b.MaxPreemptions &&
+		a.MaxNodeFailures == b.MaxNodeFailures &&
+		a.LastFailureSummary == b.LastFailureSummary &&
+		a.AppliedAction == b.AppliedAction &&
+		a.MeteredSeconds == b.MeteredSeconds &&
+		a.MeteredGPUSeconds == b.MeteredGPUSeconds &&
+		a.ArchivedMeteredSeconds == b.ArchivedMeteredSeconds &&
+		a.ArchivedMeteredGPUSeconds == b.ArchivedMeteredGPUSeconds &&
+		a.ObservedGeneration == b.ObservedGeneration &&
+		a.InstanceType == b.InstanceType &&
+		a.GPUType == b.GPUType
+}
+
+func equalStatusTimesAndSlices(a, b *trainjobv1alpha1.TrainTaskStatus) bool {
+	return equalTimePtr(a.QueuedSince, b.QueuedSince) &&
+		equalTimePtr(a.StartingSince, b.StartingSince) &&
+		equalTimePtr(a.NextRoundAfter, b.NextRoundAfter) &&
+		equalTimePtr(a.SegmentStartedAt, b.SegmentStartedAt) &&
+		equalTimePtr(a.StartedAt, b.StartedAt) &&
+		equalTimePtr(a.CompletionTime, b.CompletionTime) &&
+		equalResourcesPtr(a.Resources, b.Resources) &&
+		slices.Equal(a.ExcludedNodes, b.ExcludedNodes) &&
+		slices.Equal(a.Workers, b.Workers) &&
+		slices.Equal(a.ModelMounts, b.ModelMounts) &&
+		equalSegments(a.Segments, b.Segments) &&
+		equalConditions(a.Conditions, b.Conditions)
+}
+
 func equalStatus(a, b *trainjobv1alpha1.TrainTaskStatus) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
-	if !equalConditions(a.Conditions, b.Conditions) {
-		return false
-	}
-	ac, bc := *a, *b
-	ac.Conditions, bc.Conditions = nil, nil
-	return equality.Semantic.DeepEqual(ac, bc)
+	return equalStatusScalars(a, b) && equalStatusTimesAndSlices(a, b)
 }
 
 // SetupWithManager sets up the controller with the Manager.
@@ -1299,34 +1413,39 @@ func (r *TrainTaskReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.Recorder == nil {
 		r.Recorder = mgr.GetEventRecorder("trainjob")
 	}
-	if err := mgr.GetFieldIndexer().IndexField(
-		context.Background(),
-		&trainjobv1alpha1.TrainTask{},
-		InstanceTypeIndexField,
-		ExtractInstanceTypeRef,
-	); err != nil {
+	if err := RegisterTrainTaskFieldIndexes(context.Background(), mgr.GetFieldIndexer()); err != nil {
 		return err
 	}
 	r.UseFieldIndex = true
 
+	workers := r.MaxConcurrentReconciles
+	if workers <= 0 {
+		workers = 16
+	}
+
 	b := ctrl.NewControllerManagedBy(mgr).
-		For(&trainjobv1alpha1.TrainTask{}).
-		Owns(&trainerv1alpha1.TrainJob{}).
-		Owns(&trainerv1alpha1.TrainingRuntime{}).
-		Watches(&jobsetv1alpha2.JobSet{}, handler.EnqueueRequestsFromMapFunc(r.mapJobSetToTask)).
-		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(r.mapPodToTask)).
+		For(&trainjobv1alpha1.TrainTask{}, builder.WithPredicates(trainTaskEventPredicate())).
+		Owns(&trainerv1alpha1.TrainJob{}, builder.WithPredicates(trainJobEventPredicate())).
+		Owns(&trainerv1alpha1.TrainingRuntime{}, builder.WithPredicates(deleteOrDeletingPredicate())).
+		Watches(&jobsetv1alpha2.JobSet{}, handler.EnqueueRequestsFromMapFunc(r.mapJobSetToTask),
+			builder.WithPredicates(deleteOrCreateOrDeletingPredicate())).
+		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(r.mapPodToTask),
+			builder.WithPredicates(podEventPredicate())).
 		Watches(&corev1.Node{}, handler.EnqueueRequestsFromMapFunc(r.mapNodeToTasks),
-			builder.WithPredicates(r.nodeHealthTransitionPredicate()))
+			builder.WithPredicates(r.nodeHealthTransitionPredicate())).
+		WithOptions(ctrlcontroller.Options{MaxConcurrentReconciles: workers})
 
 	if _, err := mgr.GetRESTMapper().RESTMapping(render.InstanceTypeGVK.GroupKind()); err == nil {
 		flavor := &unstructured.Unstructured{}
 		flavor.SetGroupVersionKind(render.InstanceTypeGVK)
-		b = b.Watches(flavor, handler.EnqueueRequestsFromMapFunc(r.tasksForInstanceType))
+		b = b.Watches(flavor, handler.EnqueueRequestsFromMapFunc(r.tasksForInstanceType),
+			builder.WithPredicates(predicate.GenerationChangedPredicate{}))
 	}
 	if _, err := mgr.GetRESTMapper().RESTMapping(ModelCacheGVK.GroupKind()); err == nil {
 		cache := &unstructured.Unstructured{}
 		cache.SetGroupVersionKind(ModelCacheGVK)
-		b = b.Watches(cache, handler.EnqueueRequestsFromMapFunc(r.tasksForModelCache))
+		b = b.Watches(cache, handler.EnqueueRequestsFromMapFunc(r.tasksForModelCache),
+			builder.WithPredicates(modelCacheEventPredicate()))
 	}
 	return b.Named("traintask").Complete(r)
 }

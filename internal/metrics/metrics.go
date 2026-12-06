@@ -72,6 +72,21 @@ var allPhases = []trainjobv1alpha1.TrainTaskPhase{
 	trainjobv1alpha1.PhaseInterrupted,
 }
 
+var smallRunIDs = func() [65]string {
+	var table [65]string
+	for i := range table {
+		table[i] = strconv.Itoa(i)
+	}
+	return table
+}()
+
+func runIDLabel(id int32) string {
+	if id >= 0 && int(id) < len(smallRunIDs) {
+		return smallRunIDs[id]
+	}
+	return strconv.Itoa(int(id))
+}
+
 // TaskCollector emits point-in-time gauges from the manager's informer cache.
 type TaskCollector struct {
 	reader client.Reader
@@ -136,7 +151,7 @@ func (c *TaskCollector) Collect(ch chan<- prometheus.Metric) {
 	}
 
 	phaseCounts := make(map[trainjobv1alpha1.TrainTaskPhase]float64, len(allPhases))
-	nsGPUSeconds := make(map[string]float64)
+	nsGPUSeconds := make(map[string]float64, 16)
 	var activeGPUs float64
 	var excludedNodes float64
 
@@ -163,7 +178,7 @@ func (c *TaskCollector) Collect(ch chan<- prometheus.Metric) {
 
 		if !phase.IsTerminal() || t.Status.CompletionTime == nil ||
 			now.Sub(t.Status.CompletionTime.Time) <= terminalSeriesRetention {
-			runID := strconv.Itoa(int(max(t.Status.RunID, t.Spec.RunID)))
+			runID := runIDLabel(max(t.Status.RunID, t.Spec.RunID))
 			ch <- prometheus.MustNewConstMetric(
 				meteredSecondsDesc, prometheus.GaugeValue, float64(meteredSec),
 				t.Namespace, t.Name, runID,

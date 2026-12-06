@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -52,17 +53,30 @@ func (r *TrainTaskReconciler) resolveModelMounts(ctx context.Context, task, effe
 		meta.RemoveStatusCondition(&task.Status.Conditions, ConditionModelMountsReady)
 		return true
 	}
-	var taken []string
+	taken := make([]string, 0, len(effective.Spec.SharedStorage)+len(task.Spec.ModelMounts))
 	for _, mount := range effective.Spec.SharedStorage {
 		taken = append(taken, path.Clean(mount.MountPath))
 	}
 
 	resolved := make([]trainjobv1alpha1.ResolvedModelMount, 0, len(task.Spec.ModelMounts))
 	for _, mount := range task.Spec.ModelMounts {
+		if err := naming.ValidateResourceName(mount.ModelCache); err != nil {
+			return r.markModelMountsPending(task, "InvalidModelCache", err.Error())
+		}
 		ns := mount.Namespace
 		if ns == "" {
 			ns = task.Namespace
+		} else {
+			if err := naming.ValidateResourceName(ns); err != nil {
+				return r.markModelMountsPending(task, "InvalidModelCache", err.Error())
+			}
+			if !r.isModelNamespaceAllowed(ns, task.Namespace) {
+				return r.markModelMountsPending(task, "CrossNamespaceModelMountForbidden",
+					fmt.Sprintf("cross-namespace ModelCache reference %s/%s is not permitted from namespace %s",
+						ns, mount.ModelCache, task.Namespace))
+			}
 		}
+
 		obj := &unstructured.Unstructured{}
 		obj.SetGroupVersionKind(ModelCacheGVK)
 		err := r.Get(ctx, types.NamespacedName{Namespace: ns, Name: mount.ModelCache}, obj)
@@ -85,16 +99,20 @@ func (r *TrainTaskReconciler) resolveModelMounts(ctx context.Context, task, effe
 			return r.markModelMountsPending(task, "ModelCacheNotReady",
 				fmt.Sprintf("ModelCache %s/%s has no resolved PVC claim (phase %q)", ns, mount.ModelCache, phase))
 		}
+		if err := naming.ValidateSubPath(subPath); err != nil {
+			return r.markModelMountsPending(task, "InvalidModelCacheMount",
+				fmt.Sprintf("ModelCache %s/%s has unsafe subPath: %v", ns, mount.ModelCache, err))
+		}
 
 		mountPath := strings.TrimSpace(mount.MountPath)
 		if mountPath == "" {
 			mountPath = defaultModelMountRoot + mount.ModelCache
 		}
-		cleaned := path.Clean(mountPath)
-		if !strings.HasPrefix(cleaned, "/") || cleaned == "/" {
+		if err := naming.ValidateMountPath(mountPath); err != nil {
 			return r.markModelMountsPending(task, "InvalidMountPath",
-				fmt.Sprintf("mountPath %q of ModelCache %s must be an absolute non-root path", mountPath, mount.ModelCache))
+				fmt.Sprintf("mountPath %q of ModelCache %s: %v", mountPath, mount.ModelCache, err))
 		}
+		cleaned := path.Clean(mountPath)
 		if naming.PathOverlaps(cleaned, naming.PlatformShmPath) {
 			return r.markModelMountsPending(task, "InvalidMountPath",
 				fmt.Sprintf("mountPath %s of ModelCache %s overlaps the platform mount %s", cleaned, mount.ModelCache, naming.PlatformShmPath))
@@ -119,6 +137,13 @@ func (r *TrainTaskReconciler) resolveModelMounts(ctx context.Context, task, effe
 	return true
 }
 
+func (r *TrainTaskReconciler) isModelNamespaceAllowed(ns, taskNS string) bool {
+	if ns == "" || ns == taskNS {
+		return true
+	}
+	return slices.Contains(r.AllowedModelNamespaces, "*") || slices.Contains(r.AllowedModelNamespaces, ns)
+}
+
 func (r *TrainTaskReconciler) markModelMountsPending(task *trainjobv1alpha1.TrainTask, reason, message string) bool {
 	task.Status.ModelMounts = nil
 	task.Status.Message = "模型缓存不可用：" + message
@@ -136,9 +161,23 @@ func firstOverlap(p string, taken []string) (string, bool) {
 }
 
 // tasksForModelCache maps a ModelCache change to every TrainTask mounting it,
-// including cross-namespace references via mount.Namespace.
+// using O(1) FieldIndexer lookups when registered on the Manager.
 func (r *TrainTaskReconciler) tasksForModelCache(ctx context.Context, obj client.Object) []reconcile.Request {
 	list := &trainjobv1alpha1.TrainTaskList{}
+	if r.UseFieldIndex {
+		key := obj.GetNamespace() + "/" + obj.GetName()
+		if err := r.List(ctx, list, client.MatchingFields{ModelCacheIndexField: key}); err != nil {
+			return nil
+		}
+		out := make([]reconcile.Request, 0, len(list.Items))
+		for i := range list.Items {
+			out = append(out, reconcile.Request{
+				NamespacedName: client.ObjectKeyFromObject(&list.Items[i]),
+			})
+		}
+		return out
+	}
+
 	if err := r.List(ctx, list); err != nil {
 		return nil
 	}

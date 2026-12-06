@@ -53,7 +53,6 @@ kubectl -n trainjob-demo get traintasks -w
 | [`docs/deployment.md`](docs/deployment.md) | 前置条件、Helm 安装与参数、安全边界（含 Metrics Auth RBAC）与 `nodehealth` 组件部署 |
 | [`docs/operations.md`](docs/operations.md) | 常用检查命令、生命周期控制（`--overwrite` 注解）与常见故障速查 |
 | [`docs/development.md`](docs/development.md) | 代码结构、测试与契约测试、Lint 及发布流程 |
-| [`docs/optimization-plan.md`](docs/optimization-plan.md) | 架构演进、精简方案与对标 MLP 的三层诊断容错分阶段落地路线 |
 
 ## 许可
 

@@ -421,6 +421,25 @@ func TestTrainTaskCELValidation(t *testing.T) {
 				"secretRef":    map[string]any{"name": "sec"},
 			}}
 		}},
+		{"sharedStorage subPath traversal", func(s map[string]any) {
+			s["sharedStorage"] = []any{map[string]any{
+				"claimName": "pvc",
+				"mountPath": "/data",
+				"subPath":   "../../etc",
+			}}
+		}},
+		{"sharedStorage /dev/shm overlap", func(s map[string]any) {
+			s["sharedStorage"] = []any{map[string]any{
+				"claimName": "pvc",
+				"mountPath": "/dev/shm/cache",
+			}}
+		}},
+		{"workingDir traversal", func(s map[string]any) {
+			s["workingDir"] = "/workspace/../etc"
+		}},
+		{"instanceTypeRef slash", func(s map[string]any) {
+			s["instanceTypeRef"] = "ns/flavor"
+		}},
 	}
 	for i, tc := range createRejects {
 		t.Run(tc.name, func(t *testing.T) {

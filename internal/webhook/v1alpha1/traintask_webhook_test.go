@@ -26,7 +26,12 @@ import (
 	trainjobv1alpha1 "github.com/scclabs/trainjob/api/v1alpha1"
 )
 
-const testMount = "/data"
+const (
+	testMount      = "/data"
+	testPVCClaim   = "pvc"
+	testFlavorH100 = "h100-8x"
+	testQwen2Cache = "qwen2"
+)
 
 func mkTask() *trainjobv1alpha1.TrainTask {
 	return &trainjobv1alpha1.TrainTask{
@@ -106,7 +111,7 @@ func TestCreateRejectsMountPathProblems(t *testing.T) {
 	}
 	for name, p := range cases {
 		task := mkTask()
-		task.Spec.SharedStorage = []trainjobv1alpha1.StorageMount{{ClaimName: "pvc", MountPath: p}}
+		task.Spec.SharedStorage = []trainjobv1alpha1.StorageMount{{ClaimName: testPVCClaim, MountPath: p}}
 		if _, err := w.ValidateCreate(context.Background(), task); err == nil {
 			t.Fatalf("%s mount path %q must be rejected", name, p)
 		}
@@ -210,7 +215,7 @@ func TestCreateRejectsDevShmOverlap(t *testing.T) {
 	w := &TrainTaskWebhook{}
 	for _, p := range []string{"/dev/shm", "/dev/shm/cache", "/dev"} {
 		tk := mkTask()
-		tk.Spec.SharedStorage = []trainjobv1alpha1.StorageMount{{ClaimName: "pvc", MountPath: p}}
+		tk.Spec.SharedStorage = []trainjobv1alpha1.StorageMount{{ClaimName: testPVCClaim, MountPath: p}}
 		if _, err := w.ValidateCreate(context.Background(), tk); err == nil {
 			t.Fatalf("mount %q overlapping /dev/shm must be rejected", p)
 		}
@@ -254,10 +259,10 @@ func TestUpdateFreezesStructuralFieldsWithinARun(t *testing.T) {
 		"workingDir": func(tk *trainjobv1alpha1.TrainTask) { tk.Spec.WorkingDir = "/app" },
 		"rdma":       func(tk *trainjobv1alpha1.TrainTask) { tk.Spec.RDMA = new(true) },
 		"instanceTypeRef": func(tk *trainjobv1alpha1.TrainTask) {
-			tk.Spec.InstanceTypeRef = "h100-8x"
+			tk.Spec.InstanceTypeRef = testFlavorH100
 		},
 		"modelMounts": func(tk *trainjobv1alpha1.TrainTask) {
-			tk.Spec.ModelMounts = []trainjobv1alpha1.ModelMountSpec{{ModelCache: "qwen2"}}
+			tk.Spec.ModelMounts = []trainjobv1alpha1.ModelMountSpec{{ModelCache: testQwen2Cache}}
 		},
 		"env": func(tk *trainjobv1alpha1.TrainTask) {
 			tk.Spec.Env = []corev1.EnvVar{{Name: "FOO", Value: "bar"}}

@@ -46,7 +46,7 @@ var NodeReportGVK = schema.GroupVersionKind{
 	Group: "nodehealth.scclabs.dev", Version: "v1alpha1", Kind: "NodeReport",
 }
 
-// +kubebuilder:rbac:groups=nodehealth.scclabs.dev,resources=nodereports,verbs=create;get
+// +kubebuilder:rbac:groups=nodehealth.scclabs.dev,resources=nodereports,verbs=create
 
 // NodeConditionRule matches a NodeCondition that marks a node unhealthy.
 type NodeConditionRule struct {
@@ -172,13 +172,31 @@ func (r *TrainTaskReconciler) nodeHealthTransitionPredicate() predicate.Predicat
 	}
 }
 
-// mapNodeToTasks enqueues active TrainTasks that have at least one worker placed on the Node.
+// mapNodeToTasks enqueues active TrainTasks that have at least one worker placed on the Node,
+// using O(1) FieldIndexer lookups when registered on the Manager.
 func (r *TrainTaskReconciler) mapNodeToTasks(ctx context.Context, obj client.Object) []reconcile.Request {
 	nodeName := obj.GetName()
 	if nodeName == "" {
 		return nil
 	}
 	var list trainjobv1alpha1.TrainTaskList
+	if r.UseFieldIndex {
+		if err := r.List(ctx, &list, client.MatchingFields{WorkerNodeIndexField: nodeName}); err != nil {
+			return nil
+		}
+		out := make([]reconcile.Request, 0, len(list.Items))
+		for i := range list.Items {
+			tk := &list.Items[i]
+			if tk.Status.Phase.IsTerminal() {
+				continue
+			}
+			out = append(out, reconcile.Request{
+				NamespacedName: client.ObjectKeyFromObject(tk),
+			})
+		}
+		return out
+	}
+
 	if err := r.List(ctx, &list); err != nil {
 		return nil
 	}
@@ -281,9 +299,12 @@ func (r *TrainTaskReconciler) fileSuspectedNodeReport(
 	if r.DisableNodeReporting || nodeName == "" {
 		return
 	}
+	if err := naming.ValidateResourceName(nodeName); err != nil {
+		return
+	}
 	evidence = truncateSummary(evidence)
 	reportName := naming.QualifiedName(
-		fmt.Sprintf("%s-r%d-%d", task.Name, round.RunID, round.Round),
+		fmt.Sprintf("%s-%s-r%d-%d", task.Namespace, task.Name, round.RunID, round.Round),
 		nodeName,
 	)
 	report := &unstructured.Unstructured{Object: map[string]any{

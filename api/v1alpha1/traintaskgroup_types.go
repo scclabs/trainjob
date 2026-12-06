@@ -86,6 +86,7 @@ type TrainTaskGroupSpec struct {
 
 	// Members enumerates explicit child tasks. Mutually exclusive with Sweep.
 	// +optional
+	// +kubebuilder:validation:MaxItems=256
 	Members []TrainTaskGroupMember `json:"members,omitempty"`
 
 	// Sweep expands Template across EnvKeys x Values. Mutually exclusive with Members.

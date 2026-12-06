@@ -403,20 +403,28 @@ spec:
                   properties:
                     modelCache:
                       description: ModelCache is the ModelCache name to mount.
+                      maxLength: 253
                       minLength: 1
                       type: string
                     mountPath:
                       description: MountPath is where the cache is mounted; defaults
                         to /models/<modelCache>.
+                      maxLength: 512
                       pattern: ^/[^ ]*$
                       type: string
                     namespace:
                       description: Namespace of the ModelCache; defaults to the TrainTask
                         namespace.
+                      maxLength: 63
                       type: string
                   required:
                   - modelCache
                   type: object
+                  x-kubernetes-validations:
+                  - message: mountPath must be non-root, non-/dev/shm without '..'
+                    rule: '!has(self.mountPath) || (self.mountPath != ''/'' && self.mountPath
+                      != ''/dev/shm'' && !self.mountPath.startsWith(''/dev/shm/'')
+                      && !self.mountPath.contains(''..''))'
                 maxItems: 32
                 type: array
               nodeSelector:
@@ -466,10 +474,12 @@ spec:
                   properties:
                     claimName:
                       description: ClaimName is the PVC to mount.
+                      maxLength: 253
                       minLength: 1
                       type: string
                     mountPath:
                       description: MountPath must be an absolute path.
+                      maxLength: 512
                       pattern: ^/[^ ]*$
                       type: string
                     readOnly:
@@ -478,11 +488,19 @@ spec:
                       type: boolean
                     subPath:
                       description: SubPath is an optional sub-directory of the volume.
+                      maxLength: 512
                       type: string
                   required:
                   - claimName
                   - mountPath
                   type: object
+                  x-kubernetes-validations:
+                  - message: mountPath must be non-root, non-/dev/shm without '..'
+                    rule: self.mountPath != '/' && self.mountPath != '/dev/shm' &&
+                      !self.mountPath.startsWith('/dev/shm/') && !self.mountPath.contains('..')
+                  - message: subPath must be relative without '..'
+                    rule: '!has(self.subPath) || (!self.subPath.startsWith(''/'')
+                      && !self.subPath.contains(''..''))'
                 maxItems: 32
                 type: array
               suspend:
@@ -557,6 +575,7 @@ spec:
                 type: integer
               workingDir:
                 description: WorkingDir sets the container's working directory.
+                maxLength: 512
                 type: string
             type: object
             x-kubernetes-validations:
@@ -609,6 +628,12 @@ spec:
                 or secretRef
               rule: '!has(self.envFrom) || self.envFrom.all(s, has(s.configMapRef)
                 != has(s.secretRef))'
+            - message: spec.workingDir must be an absolute path without '..'
+              rule: '!has(self.workingDir) || self.workingDir == '''' || (self.workingDir.startsWith(''/'')
+                && !self.workingDir.contains(''..''))'
+            - message: spec.instanceTypeRef must be a valid resource name
+              rule: '!has(self.instanceTypeRef) || self.instanceTypeRef == '''' ||
+                (!self.instanceTypeRef.contains(''/'') && !self.instanceTypeRef.contains(''..''))'
           status:
             description: TrainTaskStatus defines the observed state of TrainTask.
             properties:
