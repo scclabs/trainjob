@@ -32,12 +32,29 @@ import (
 	"github.com/scclabs/trainjob/internal/render"
 )
 
-// ConditionInstanceTypeReady reports whether spec.instanceTypeRef resolved.
-const ConditionInstanceTypeReady = "InstanceTypeReady"
+const (
+	// ConditionInstanceTypeReady reports whether spec.instanceTypeRef resolved.
+	ConditionInstanceTypeReady = "InstanceTypeReady"
+
+	// InstanceTypeIndexField indexes TrainTask objects by spec.instanceTypeRef.
+	InstanceTypeIndexField = "spec.instanceTypeRef"
+)
+
+// ExtractInstanceTypeRef returns spec.instanceTypeRef for field indexing.
+func ExtractInstanceTypeRef(rawObj client.Object) []string {
+	task, ok := rawObj.(*trainjobv1alpha1.TrainTask)
+	if !ok {
+		return nil
+	}
+	ref := strings.TrimSpace(task.Spec.InstanceTypeRef)
+	if ref == "" {
+		return nil
+	}
+	return []string{ref}
+}
 
 // resolveInstanceType resolves spec.instanceTypeRef into an immutable
-// effective copy of task without mutating task.Spec. It records the resolved
-// flavor name and effective compute shape in task.Status.
+// effective copy of task without mutating task.Spec.
 func (r *TrainTaskReconciler) resolveInstanceType(
 	ctx context.Context,
 	task *trainjobv1alpha1.TrainTask,
@@ -76,8 +93,7 @@ func (r *TrainTaskReconciler) resolveInstanceType(
 	return effective, &shape, nil
 }
 
-// markInstanceTypeFailed records an unresolvable reference so the task stalls
-// visibly instead of starting workers with the wrong hardware.
+// markInstanceTypeFailed records an unresolvable reference so the task stalls visibly.
 func (r *TrainTaskReconciler) markInstanceTypeFailed(task *trainjobv1alpha1.TrainTask, err error) {
 	task.Status.Message = "机型不可用：" + err.Error()
 	r.setCondition(task, ConditionInstanceTypeReady, metav1.ConditionFalse,
@@ -85,9 +101,21 @@ func (r *TrainTaskReconciler) markInstanceTypeFailed(task *trainjobv1alpha1.Trai
 }
 
 // tasksForInstanceType maps a flavor change to the TrainTasks referencing it.
-// Flavor changes are rare, so a cluster-wide list is cheap.
 func (r *TrainTaskReconciler) tasksForInstanceType(ctx context.Context, obj client.Object) []reconcile.Request {
 	list := &trainjobv1alpha1.TrainTaskList{}
+	if r.UseFieldIndex {
+		if err := r.List(ctx, list, client.MatchingFields{InstanceTypeIndexField: obj.GetName()}); err != nil {
+			return nil
+		}
+		out := make([]reconcile.Request, 0, len(list.Items))
+		for i := range list.Items {
+			out = append(out, reconcile.Request{
+				NamespacedName: client.ObjectKeyFromObject(&list.Items[i]),
+			})
+		}
+		return out
+	}
+
 	if err := r.List(ctx, list); err != nil {
 		return nil
 	}
@@ -97,8 +125,9 @@ func (r *TrainTaskReconciler) tasksForInstanceType(ctx context.Context, obj clie
 		if strings.TrimSpace(task.Spec.InstanceTypeRef) != obj.GetName() {
 			continue
 		}
-		key := types.NamespacedName{Namespace: task.Namespace, Name: task.Name}
-		out = append(out, reconcile.Request{NamespacedName: key})
+		out = append(out, reconcile.Request{
+			NamespacedName: client.ObjectKeyFromObject(task),
+		})
 	}
 	return out
 }

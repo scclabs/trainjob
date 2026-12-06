@@ -124,14 +124,6 @@ func TestCreateRejectsOverlappingMounts(t *testing.T) {
 		t.Fatal("nested mounts must be rejected")
 	}
 
-	// Public data must not overlap a shared mount either.
-	task = mkTask()
-	task.Spec.SharedStorage = []trainjobv1alpha1.StorageMount{{ClaimName: "a", MountPath: testMount}}
-	task.Spec.PublicData = &trainjobv1alpha1.StorageMount{ClaimName: "p", MountPath: "/data/public"}
-	if _, err := w.ValidateCreate(context.Background(), task); err == nil {
-		t.Fatal("public data overlapping shared storage must be rejected")
-	}
-
 	// Sibling paths are fine.
 	task = mkTask()
 	task.Spec.SharedStorage = []trainjobv1alpha1.StorageMount{
@@ -184,7 +176,7 @@ func TestUpdateAllowsStopAndContinue(t *testing.T) {
 	w := &TrainTaskWebhook{}
 	oldTask := mkTask()
 	newTask := mkTask()
-	newTask.Spec.DesiredState = trainjobv1alpha1.DesiredStateStopped
+	newTask.Spec.Suspend = true
 	if _, err := w.ValidateUpdate(context.Background(), oldTask, newTask); err != nil {
 		t.Fatalf("stop rejected: %v", err)
 	}
@@ -259,7 +251,6 @@ func TestUpdateFreezesStructuralFieldsWithinARun(t *testing.T) {
 		"workers":    func(tk *trainjobv1alpha1.TrainTask) { tk.Spec.Workers = 4 },
 		"resources":  func(tk *trainjobv1alpha1.TrainTask) { tk.Spec.Resources.GPUsPerWorker = 2 },
 		"gpuType":    func(tk *trainjobv1alpha1.TrainTask) { tk.Spec.GPUType = "H100" },
-		"queueName":  func(tk *trainjobv1alpha1.TrainTask) { tk.Spec.QueueName = "gpu" },
 		"workingDir": func(tk *trainjobv1alpha1.TrainTask) { tk.Spec.WorkingDir = "/app" },
 		"rdma":       func(tk *trainjobv1alpha1.TrainTask) { tk.Spec.RDMA = new(true) },
 		"instanceTypeRef": func(tk *trainjobv1alpha1.TrainTask) {
@@ -289,28 +280,5 @@ func TestUpdateFreezesStructuralFieldsWithinARun(t *testing.T) {
 	newTask.Spec.TTLSecondsAfterFinished = &ttl
 	if _, err := w.ValidateUpdate(context.Background(), oldTask, newTask); err != nil {
 		t.Fatalf("mutable lifecycle/tolerance update rejected: %v", err)
-	}
-}
-
-func TestDeprecationWarnings(t *testing.T) {
-	w := &TrainTaskWebhook{}
-
-	// Clean task emits no deprecation warnings.
-	clean := mkTask()
-	if warnings, err := w.ValidateCreate(context.Background(), clean); err != nil || len(warnings) != 0 {
-		t.Fatalf("clean task warnings=%v err=%v, want none", warnings, err)
-	}
-
-	// Deprecated fields emit warnings without rejecting the task.
-	dep := mkTask()
-	dep.Spec.DesiredState = trainjobv1alpha1.DesiredStateStopped
-	dep.Spec.PublicData = &trainjobv1alpha1.StorageMount{ClaimName: "pub", MountPath: "/pub", ReadOnly: true}
-	dep.Spec.QueueName = "gpu"
-	warnings, err := w.ValidateCreate(context.Background(), dep)
-	if err != nil {
-		t.Fatalf("deprecated fields must remain accepted: %v", err)
-	}
-	if len(warnings) != 3 {
-		t.Fatalf("warnings = %v (len %d), want 3", warnings, len(warnings))
 	}
 }

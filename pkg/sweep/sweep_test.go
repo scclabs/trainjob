@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	trainjobv1alpha1 "github.com/scclabs/trainjob/api/v1alpha1"
+	"github.com/scclabs/trainjob/pkg/naming"
 )
 
 const (
@@ -118,7 +119,7 @@ func TestExpandMembersAndLongNames(t *testing.T) {
 			},
 			Members: []trainjobv1alpha1.TrainTaskGroupMember{
 				{Name: "stage-alpha", Spec: trainjobv1alpha1.TrainTaskSpec{Workers: 2}},
-				{Name: "stage-beta", Spec: trainjobv1alpha1.TrainTaskSpec{QueueName: "fast"}},
+				{Name: "stage-beta", Spec: trainjobv1alpha1.TrainTaskSpec{WorkingDir: "/fast"}},
 			},
 		},
 	}
@@ -129,19 +130,20 @@ func TestExpandMembersAndLongNames(t *testing.T) {
 	if len(trials) != 2 {
 		t.Fatalf("len(trials) = %d, want 2", len(trials))
 	}
-	if len(trials[0].Name) > maxName || len(trials[1].Name) > maxName {
+	if len(trials[0].Name) > naming.MaxDNSLabelLen || len(trials[1].Name) > naming.MaxDNSLabelLen {
 		t.Fatalf("names exceed 63 chars: %d, %d", len(trials[0].Name), len(trials[1].Name))
 	}
 	if trials[0].Name == trials[1].Name {
 		t.Fatalf("collision on truncated member names: %q", trials[0].Name)
 	}
-	if trials[0].Spec.Workers != 2 || trials[1].Spec.Workers != 1 || trials[1].Spec.QueueName != "fast" {
+	if trials[0].Spec.Workers != 2 || trials[1].Spec.Workers != 1 || trials[1].Spec.WorkingDir != "/fast" {
 		t.Fatalf("unexpected merged member specs: %+v", trials)
 	}
 }
 
 func TestMergeTemplateCoversFlavorModelMountsAndFaultTolerance(t *testing.T) {
 	maxP := int32(12)
+	maxNF := int32(7)
 	grp := &trainjobv1alpha1.TrainTaskGroup{
 		Name: "merge-extra",
 		Spec: trainjobv1alpha1.TrainTaskGroupSpec{
@@ -158,9 +160,10 @@ func TestMergeTemplateCoversFlavorModelMountsAndFaultTolerance(t *testing.T) {
 						InstanceTypeRef: "gpu-5090-8x",
 						ModelMounts:     []trainjobv1alpha1.ModelMountSpec{{ModelCache: "qwen-7b"}},
 						FaultTolerance: trainjobv1alpha1.FaultTolerance{
-							AutoRestart:    true,
-							MaxRestarts:    9,
-							MaxPreemptions: &maxP,
+							AutoRestart:     true,
+							MaxRestarts:     9,
+							MaxPreemptions:  &maxP,
+							MaxNodeFailures: &maxNF,
 						},
 					},
 				},
@@ -179,7 +182,8 @@ func TestMergeTemplateCoversFlavorModelMountsAndFaultTolerance(t *testing.T) {
 		t.Fatalf("modelMounts = %+v", got.ModelMounts)
 	}
 	if !got.FaultTolerance.AutoRestart || got.FaultTolerance.MaxRestarts != 9 ||
-		got.FaultTolerance.MaxPreemptions == nil || *got.FaultTolerance.MaxPreemptions != 12 {
+		got.FaultTolerance.MaxPreemptions == nil || *got.FaultTolerance.MaxPreemptions != 12 ||
+		got.FaultTolerance.MaxNodeFailures == nil || *got.FaultTolerance.MaxNodeFailures != 7 {
 		t.Fatalf("faultTolerance = %+v", got.FaultTolerance)
 	}
 }

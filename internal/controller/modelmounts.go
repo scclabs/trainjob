@@ -31,40 +31,30 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	trainjobv1alpha1 "github.com/scclabs/trainjob/api/v1alpha1"
+	"github.com/scclabs/trainjob/pkg/naming"
 )
 
 // ConditionModelMountsReady reports whether spec.modelMounts resolved.
 const ConditionModelMountsReady = "ModelMountsReady"
 
-// ModelCacheGVK identifies the namespaced ModelHub cache read by
-// spec.modelMounts.
+// ModelCacheGVK identifies the namespaced ModelHub cache read by spec.modelMounts.
 var ModelCacheGVK = schema.GroupVersionKind{
 	Group: "modelhub.scclabs.dev", Version: "v1alpha1", Kind: "ModelCache",
 }
 
-// defaultModelMountRoot is where a cache mounts when the entry names no path.
 const defaultModelMountRoot = "/models/"
 
-// resolveModelMounts turns each spec.modelMounts entry into the read-only PVC
-// coordinates the renderer already understands. The mounts are appended to
-// effective.Spec only: task.Spec keeps the user's entry, and task.Status
-// records what was mounted.
-// It reports false when the mounts are not usable yet; the condition says why.
+// resolveModelMounts turns each spec.modelMounts entry into read-only PVC
+// coordinates on effective.Spec without mutating task.Spec.
 func (r *TrainTaskReconciler) resolveModelMounts(ctx context.Context, task, effective *trainjobv1alpha1.TrainTask) bool {
 	if len(task.Spec.ModelMounts) == 0 {
 		task.Status.ModelMounts = nil
 		meta.RemoveStatusCondition(&task.Status.Conditions, ConditionModelMountsReady)
 		return true
 	}
-	// taken holds every cleaned path already mounted into the worker. Paths
-	// overlap when equal or nested, as the webhook checks for sharedStorage and
-	// publicData; the claim does not matter.
 	var taken []string
 	for _, mount := range effective.Spec.SharedStorage {
 		taken = append(taken, path.Clean(mount.MountPath))
-	}
-	if effective.Spec.PublicData != nil {
-		taken = append(taken, path.Clean(effective.Spec.PublicData.MountPath))
 	}
 
 	resolved := make([]trainjobv1alpha1.ResolvedModelMount, 0, len(task.Spec.ModelMounts))
@@ -89,8 +79,6 @@ func (r *TrainTaskReconciler) resolveModelMounts(ctx context.Context, task, effe
 		claim, _, _ := unstructured.NestedString(obj.Object, "status", "mountSpec", "claimName")
 		subPath, _, _ := unstructured.NestedString(obj.Object, "status", "mountSpec", "subPath")
 		if claim == "" {
-			// A shared-filesystem cache names its PVC in the spec until the
-			// mount spec is rendered.
 			claim, _, _ = unstructured.NestedString(obj.Object, "spec", "sharedFilesystem", "pvcName")
 		}
 		if claim == "" {
@@ -107,9 +95,9 @@ func (r *TrainTaskReconciler) resolveModelMounts(ctx context.Context, task, effe
 			return r.markModelMountsPending(task, "InvalidMountPath",
 				fmt.Sprintf("mountPath %q of ModelCache %s must be an absolute non-root path", mountPath, mount.ModelCache))
 		}
-		if overlapsPlatformMount(cleaned) {
+		if naming.PathOverlaps(cleaned, naming.PlatformShmPath) {
 			return r.markModelMountsPending(task, "InvalidMountPath",
-				fmt.Sprintf("mountPath %s of ModelCache %s overlaps the platform mount %s", cleaned, mount.ModelCache, platformShmPath))
+				fmt.Sprintf("mountPath %s of ModelCache %s overlaps the platform mount %s", cleaned, mount.ModelCache, naming.PlatformShmPath))
 		}
 		if other, clash := firstOverlap(cleaned, taken); clash {
 			return r.markModelMountsPending(task, "MountPathConflict",
@@ -131,8 +119,6 @@ func (r *TrainTaskReconciler) resolveModelMounts(ctx context.Context, task, effe
 	return true
 }
 
-// markModelMountsPending reports why the mounts are not usable yet and stops
-// the task from starting workers without its model.
 func (r *TrainTaskReconciler) markModelMountsPending(task *trainjobv1alpha1.TrainTask, reason, message string) bool {
 	task.Status.ModelMounts = nil
 	task.Status.Message = "模型缓存不可用：" + message
@@ -140,34 +126,20 @@ func (r *TrainTaskReconciler) markModelMountsPending(task *trainjobv1alpha1.Trai
 	return false
 }
 
-// platformShmPath is the /dev/shm volume the renderer mounts into every worker.
-const platformShmPath = "/dev/shm"
-
-// overlapsPlatformMount reports whether p equals or nests under /dev/shm.
-func overlapsPlatformMount(p string) bool {
-	return pathOverlaps(p, platformShmPath)
-}
-
-// firstOverlap returns the first taken path that overlaps p.
 func firstOverlap(p string, taken []string) (string, bool) {
 	for _, t := range taken {
-		if pathOverlaps(p, t) {
+		if naming.PathOverlaps(p, t) {
 			return t, true
 		}
 	}
 	return "", false
 }
 
-// pathOverlaps reports whether two cleaned absolute paths are equal or one
-// nests under the other.
-func pathOverlaps(a, b string) bool {
-	return a == b || strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/")
-}
-
-// tasksForModelCache maps a cache change to the TrainTasks mounting it.
+// tasksForModelCache maps a ModelCache change to every TrainTask mounting it,
+// including cross-namespace references via mount.Namespace.
 func (r *TrainTaskReconciler) tasksForModelCache(ctx context.Context, obj client.Object) []reconcile.Request {
 	list := &trainjobv1alpha1.TrainTaskList{}
-	if err := r.List(ctx, list, client.InNamespace(obj.GetNamespace())); err != nil {
+	if err := r.List(ctx, list); err != nil {
 		return nil
 	}
 	var out []reconcile.Request
@@ -181,8 +153,9 @@ func (r *TrainTaskReconciler) tasksForModelCache(ctx context.Context, obj client
 			if ns != obj.GetNamespace() || mount.ModelCache != obj.GetName() {
 				continue
 			}
-			key := types.NamespacedName{Namespace: task.Namespace, Name: task.Name}
-			out = append(out, reconcile.Request{NamespacedName: key})
+			out = append(out, reconcile.Request{
+				NamespacedName: client.ObjectKeyFromObject(task),
+			})
 			break
 		}
 	}

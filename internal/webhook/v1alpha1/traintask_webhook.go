@@ -15,10 +15,6 @@ limitations under the License.
 */
 
 // Package v1alpha1 implements admission for TrainTask.
-//
-// The webhook enforces the create-form rules: environment variable names,
-// reserved names, mount path shape and overlap, and the "keep image/command on
-// continue, change them with re-run" rule.
 package v1alpha1
 
 import (
@@ -39,6 +35,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	trainjobv1alpha1 "github.com/scclabs/trainjob/api/v1alpha1"
+	"github.com/scclabs/trainjob/pkg/naming"
 )
 
 // envNamePattern is [A-Za-z_][A-Za-z0-9_]*, at most 128 characters.
@@ -66,21 +63,15 @@ func SetupTrainTaskWebhookWithManager(mgr ctrl.Manager) error {
 
 // ValidateCreate implements webhook.CustomValidator.
 func (w *TrainTaskWebhook) ValidateCreate(_ context.Context, task *trainjobv1alpha1.TrainTask) (admission.Warnings, error) {
-	traintasklog.V(1).Info("validating create", "name", task.Name)
-	return deprecationWarnings(task), w.validate(task)
+	traintasklog.V(1).Info("Validating TrainTask create", "trainTask", task.Name)
+	return nil, w.validate(task)
 }
 
 // ValidateUpdate implements webhook.CustomValidator.
-//
-// Re-run (spec.runID increments) may change pod/scheduling fields; an automatic
-// restart or a continue (same runID) keeps structural worker fields frozen while
-// allowing lifecycle/tolerance updates (desiredState, suspend, faultTolerance,
-// description, terminationGracePeriodSeconds, ttlSecondsAfterFinished).
 func (w *TrainTaskWebhook) ValidateUpdate(_ context.Context,
 	oldTask, newTask *trainjobv1alpha1.TrainTask) (admission.Warnings, error) {
-	warnings := deprecationWarnings(newTask)
 	if err := w.validate(newTask); err != nil {
-		return warnings, err
+		return nil, err
 	}
 
 	var errs field.ErrorList
@@ -92,24 +83,10 @@ func (w *TrainTaskWebhook) ValidateUpdate(_ context.Context,
 		errs = append(errs, validateRunIDFrozenFields(&oldTask.Spec, &newTask.Spec)...)
 	}
 	if len(errs) > 0 {
-		return warnings, apierrors.NewInvalid(schema.GroupKind{Group: trainjobv1alpha1.GroupVersion.Group,
+		return nil, apierrors.NewInvalid(schema.GroupKind{Group: trainjobv1alpha1.GroupVersion.Group,
 			Kind: "TrainTask"}, newTask.Name, errs)
 	}
-	return warnings, nil
-}
-
-func deprecationWarnings(task *trainjobv1alpha1.TrainTask) admission.Warnings {
-	var warnings admission.Warnings
-	if task.Spec.DesiredState == trainjobv1alpha1.DesiredStateStopped {
-		warnings = append(warnings, "spec.desiredState is deprecated; use spec.suspend instead")
-	}
-	if task.Spec.PublicData != nil {
-		warnings = append(warnings, "spec.publicData is deprecated; use spec.sharedStorage with readOnly: true instead")
-	}
-	if task.Spec.QueueName != "" && task.Spec.QueueName != "none" {
-		warnings = append(warnings, "spec.queueName is deprecated; set metadata.labels[\"kueue.x-k8s.io/queue-name\"] instead")
-	}
-	return warnings
+	return nil, nil
 }
 
 func validateRunIDFrozenFields(oldSpec, newSpec *trainjobv1alpha1.TrainTaskSpec) field.ErrorList {
@@ -159,17 +136,11 @@ func validateRunIDFrozenFields(oldSpec, newSpec *trainjobv1alpha1.TrainTaskSpec)
 	if !reflect.DeepEqual(oldSpec.SharedStorage, newSpec.SharedStorage) {
 		errs = append(errs, field.Forbidden(specPath.Child("sharedStorage"), "sharedStorage "+msg))
 	}
-	if !reflect.DeepEqual(oldSpec.PublicData, newSpec.PublicData) {
-		errs = append(errs, field.Forbidden(specPath.Child("publicData"), "publicData "+msg))
-	}
 	if !reflect.DeepEqual(oldSpec.RDMA, newSpec.RDMA) {
 		errs = append(errs, field.Forbidden(specPath.Child("rdma"), "rdma "+msg))
 	}
 	if !reflect.DeepEqual(oldSpec.MasterPort, newSpec.MasterPort) {
 		errs = append(errs, field.Forbidden(specPath.Child("masterPort"), "masterPort "+msg))
-	}
-	if oldSpec.QueueName != newSpec.QueueName {
-		errs = append(errs, field.Forbidden(specPath.Child("queueName"), "queueName "+msg))
 	}
 	return errs
 }
@@ -194,17 +165,7 @@ func (w *TrainTaskWebhook) validate(task *trainjobv1alpha1.TrainTask) error {
 	errs = append(errs, validateResources(spec.Resources)...)
 	errs = append(errs, validateEnv(spec.Env)...)
 	errs = append(errs, validateEnvFrom(spec.EnvFrom)...)
-	errs = append(errs, validateMounts(spec.SharedStorage, nil, field.NewPath("spec", "sharedStorage"))...)
-	if spec.PublicData != nil {
-		errs = append(errs, validateMounts([]trainjobv1alpha1.StorageMount{*spec.PublicData},
-			spec.SharedStorage, field.NewPath("spec", "publicData"))...)
-	}
-
-	if spec.Resources.GPUsPerWorker > 0 && spec.GPUType == "" {
-		// Not an error: the operator falls back to any GPU node, but warn-clean
-		// deployments should pin a type for predictable pricing.
-		traintasklog.V(1).Info("gpu task without gpuType", "name", task.Name)
-	}
+	errs = append(errs, validateMounts(spec.SharedStorage, field.NewPath("spec", "sharedStorage"))...)
 
 	if len(errs) > 0 {
 		return apierrors.NewInvalid(schema.GroupKind{
@@ -289,10 +250,7 @@ func validateEnvFrom(envFrom []corev1.EnvFromSource) field.ErrorList {
 	return errs
 }
 
-// validateMounts checks absolute path, no spaces, no "..", not "/",
-// no overlap with /dev/shm, and no overlap with the other list.
-func validateMounts(list []trainjobv1alpha1.StorageMount, others []trainjobv1alpha1.StorageMount,
-	path *field.Path) field.ErrorList {
+func validateMounts(list []trainjobv1alpha1.StorageMount, path *field.Path) field.ErrorList {
 	var errs field.ErrorList
 	for i, m := range list {
 		if strings.TrimSpace(m.ClaimName) == "" {
@@ -303,7 +261,7 @@ func validateMounts(list []trainjobv1alpha1.StorageMount, others []trainjobv1alp
 			errs = append(errs, field.Invalid(idx, m.MountPath, err.Error()))
 			continue
 		}
-		if overlap(m.MountPath, "/dev/shm") {
+		if naming.PathOverlaps(m.MountPath, naming.PlatformShmPath) {
 			errs = append(errs, field.Invalid(idx, m.MountPath,
 				"cannot mount over platform shared memory /dev/shm"))
 			continue
@@ -312,13 +270,7 @@ func validateMounts(list []trainjobv1alpha1.StorageMount, others []trainjobv1alp
 			if j >= i {
 				break
 			}
-			if overlap(m.MountPath, o.MountPath) {
-				errs = append(errs, field.Invalid(idx, m.MountPath,
-					fmt.Sprintf("overlaps with %s", o.MountPath)))
-			}
-		}
-		for _, o := range others {
-			if overlap(m.MountPath, o.MountPath) {
+			if naming.PathOverlaps(m.MountPath, o.MountPath) {
 				errs = append(errs, field.Invalid(idx, m.MountPath,
 					fmt.Sprintf("overlaps with %s", o.MountPath)))
 			}
@@ -341,10 +293,4 @@ func checkMountPath(p string) error {
 		return fmt.Errorf("must not contain a parent directory segment")
 	}
 	return nil
-}
-
-func overlap(a, b string) bool {
-	norm := func(s string) string { return strings.TrimSuffix(s, "/") }
-	a, b = norm(a), norm(b)
-	return a == b || strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/")
 }

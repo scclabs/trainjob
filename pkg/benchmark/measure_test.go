@@ -52,7 +52,7 @@ func TestComputeScalingEfficiencyAndNames(t *testing.T) {
 		t.Fatalf("expected empty efficiency on zero baseline, got %q", got)
 	}
 	name := StepTaskName("very-long-cluster-nccl-benchmark-suite-with-many-chars-alpha", 64)
-	if len(name) > maxName {
+	if len(name) > 63 {
 		t.Fatalf("StepTaskName exceeds 63 chars: %d (%q)", len(name), name)
 	}
 }

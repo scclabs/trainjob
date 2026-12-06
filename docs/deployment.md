@@ -37,11 +37,12 @@ helm upgrade --install trainjob oci://ghcr.io/scclabs/charts/trainjob \
 | `controller.defaultMasterPort` | `29500` | 默认 `MASTER_PORT` |
 | `controller.defaultTTLSecondsAfterFinished` | `-1` | 完成后清理底层对象的默认 TTL（`-1` 禁用） |
 | `controller.unhealthyNodeConditions` / `unhealthyNodeTaints` | `""` | 确认硬件故障的节点 Condition / 污点（如 `scclabs.dev/node-unhealthy`） |
+| `controller.enableNodeReporting` | `true` | 灰故障或人工摘除时自动向 `nodehealth` 提交 `Suspected` `NodeReport`（CRD 缺席时自动静默降级） |
 | `ui.enabled` / `ui.port` | `true` / `8082` | 只读看板 |
 | `metrics.enabled` / `metrics.secure` / `metrics.port` | `true` / `true` / `8443` | Prometheus 指标（启用 `rbac.create` 时自动配置 `TokenReview` / `SubjectAccessReview` 鉴权权限） |
 | `webhook.enabled` / `webhook.failurePolicy` | `true` / `Ignore` | 准入校验 Webhook |
 | `crds.install` / `crds.keep` | `true` / `true` | 安装/升级 CRD，`helm uninstall` 默认保留 CRD |
-| `ingress.enabled` / `host` / `tls.enabled` | `true` / `trainjob.scclabs.dev` / `true` | 看板 Ingress |
+| `ingress.enabled` / `host` / `tls.enabled` | `false` / `trainjob.scclabs.dev` / `true` | 看板 Ingress（默认关闭，推荐配合鉴权网关开启） |
 
 卸载时若需连同 CRD 一起删除，需手动执行 `kubectl delete crd traintasks.trainjob.scclabs.dev traintaskgroups.trainjob.scclabs.dev benchmarksuites.trainjob.scclabs.dev`（或安装时设 `crds.keep=false`）。
 
@@ -53,21 +54,19 @@ helm upgrade --install trainjob oci://ghcr.io/scclabs/charts/trainjob \
 - **Worker 安全**：Operator 不为 worker Pod 设置 `privileged`；启用 RDMA 时需使用 `hostNetwork`，与 Pod Security `restricted` 冲突，需为训练命名空间放宽策略；建议配置 `controller.workerServiceAccount` 为最小权限账号。
 - **看板与 Webhook**：只读看板**无内置鉴权**且展示全集群任务摘要，生产环境勿直接暴露公网，应在 Ingress 层加认证或使用 `port-forward`。Webhook 默认 `failurePolicy: Ignore` 以防阻塞任务创建，强校验场景可改为 `Fail`。
 
-## 安装独立组件 `nodehealth`
+## 联动独立仓库组件 `scclabs/nodehealth`
 
-`trainjob` 对 `nodes` 仅保留只读权限。节点的自动隔离、疑似故障聚合与主动诊断压测由独立的 `nodehealth` 控制器（[`charts/nodehealth/`](../charts/nodehealth/)）完成：
+`trainjob` 对 `nodes` 仅保留只读权限。节点的自动隔离、NPD 硬件采集（可选 Subchart）、疑似故障聚合与主动诊断压测由独立仓库 [`scclabs/nodehealth`](https://github.com/scclabs/nodehealth) 完成：
 
 ```bash
-helm upgrade --install nodehealth ./charts/nodehealth \
+helm upgrade --install nodehealth oci://ghcr.io/scclabs/charts/nodehealth \
   --namespace nodehealth-system --create-namespace
 ```
 
-> **前提**：`nodehealth` 只消费 `NodeReport`，本仓库不会自动创建它。`Suspected` 报告需由 NPD/DCGM 适配器、运维脚本或用户提交（见下方示例）；`taskRef` 是聚合去重键，同一 `taskRef` 只计一个任务。确定性隔离规则（`unhealthyConditions`）同样要求节点上已由 NPD/DCGM 写入对应 Condition，否则不会触发。
-
-- **确定性隔离**：监听 `controller.unhealthyConditions`（默认 `GPUXidError=True,RDMALinkDown=True,GPUHealthy=False`），在不超过 `maxUnhealthyPercent`（默认 `5%`，小集群保底 `maxUnhealthyMin: 1`）时打上 `scclabs.dev/node-unhealthy=true:NoSchedule`。
-- **疑似聚合与主动诊断**：同一节点在 `aggregationWindow`（默认 `30m`）内收到至少 `minDistinctTasks`（默认 `2`）个不同任务的 `Suspected` `NodeReport` 时，打临时污点 `scclabs.dev/node-suspected=true:NoSchedule` 并绕开 Kueue 启动诊断 Job。**必须设置 `controller.diagnosticImage`**；未设置时报告停在 `Pending`，节点不会被打污点。诊断结果以 `minMetricValue` 判定（默认 `0`，只看 Job 退出码），不达标则升级为永久隔离。
-- **Confirmed 快捷路径**：`severity: Confirmed` 且 `skipDiagnostic: true`（或未配置 `diagnosticImage`）时，预算内直接永久隔离，不跑诊断。
-- **与 `trainjob` 联动**：在 `trainjob` values 中配置 `controller.unhealthyNodeTaints: "scclabs.dev/node-unhealthy"`（勿配 `node-suspected`）。同时建议在 Kueue 开启 `waitForPodsReady`（参见 [`examples/kueue/kueue-wait-for-pods-ready.yaml`](../examples/kueue/kueue-wait-for-pods-ready.yaml)），使因节点隔离无法调度的成组任务超时退回队列。
+- **自动闭环上报**：启用 `controller.enableNodeReporting: true`（默认开启）时，`trainjob` 在最先失败容器摘要命中灰故障特征（如 `NCCL watchdog timeout`、ECC、Xid、RDMA 错误）或用户通过 `report-worker` / `report-node` 注解摘除节点时，会自动创建 `Suspected` `NodeReport`。
+- **确定性隔离**：`nodehealth` 监听 `controller.unhealthyConditions`（默认 `GPUXidError=True,RDMALinkDown=True,GPUHealthy=False`），在不超过 `maxUnhealthyPercent` 时打上 `scclabs.dev/node-unhealthy=true:NoSchedule`。
+- **疑似聚合与主动诊断**：同一节点在 `aggregationWindow`（默认 `30m`）内收到至少 `minDistinctTasks`（默认 `2`）个不同任务的 `Suspected` `NodeReport` 时，打临时污点 `scclabs.dev/node-suspected=true:NoSchedule`，并通过 `NodeAffinity` 等待在跑 GPU 释放后启动诊断 Job；不达标则升级为永久隔离。
+- **与 `trainjob` 联动**：在 `trainjob` values 中配置 `controller.unhealthyNodeTaints: "scclabs.dev/node-unhealthy"`（勿配 `node-suspected`）。同时建议在 Kueue 开启 `waitForPodsReady`（参见 [`examples/kueue/kueue-wait-for-pods-ready.yaml`](../examples/kueue/kueue-wait-for-pods-ready.yaml)）。
 
 一个 `Suspected` 报告的最小示例（`NodeReport` 是集群级资源）：
 

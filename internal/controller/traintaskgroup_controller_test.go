@@ -89,7 +89,7 @@ func TestTrainTaskGroupMaxParallelismAndSuspend(t *testing.T) {
 		if tk.Labels["workspace.scclabs.dev/name"] != "ws-alpha" {
 			t.Fatalf("child missing workspace label: %+v", tk.Labels)
 		}
-		if tk.Spec.DesiredState == trainjobv1alpha1.DesiredStateRunning {
+		if !tk.Spec.Suspend {
 			runningCount++
 		} else {
 			stoppedCount++
@@ -111,7 +111,7 @@ func TestTrainTaskGroupMaxParallelismAndSuspend(t *testing.T) {
 		t.Fatalf("list tasks 2: %v", err)
 	}
 	for i := range tasks.Items {
-		if tasks.Items[i].Spec.DesiredState != trainjobv1alpha1.DesiredStateRunning {
+		if tasks.Items[i].Spec.Suspend {
 			t.Fatalf("expected task %s to be promoted to Running", tasks.Items[i].Name)
 		}
 	}

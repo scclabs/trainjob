@@ -168,15 +168,26 @@ func TestModelMountsRejectPathConflict(t *testing.T) {
 	}
 }
 
-// The cache mapping only enqueues tasks that mount it in that namespace.
+// The cache mapping enqueues tasks across namespaces when cross-namespace cache mounting is used.
 func TestTasksForModelCache(t *testing.T) {
 	tk := freshTask("mapped", 1, 1)
 	tk.Spec.ModelMounts = []trainjobv1alpha1.ModelMountSpec{{ModelCache: testCacheName}}
-	r, _ := newReconciler(t, tk)
+	cross := freshTask("cross-ns", 1, 1)
+	cross.Namespace = "team-a"
+	cross.Spec.ModelMounts = []trainjobv1alpha1.ModelMountSpec{{
+		ModelCache: testCacheName, Namespace: "modelhub-public",
+	}}
+	r, _ := newReconciler(t, tk, cross)
 
 	reqs := r.tasksForModelCache(context.Background(), modelCache(testCacheName, "Ready", "c", ""))
 	if len(reqs) != 1 || reqs[0].Name != tk.Name {
-		t.Fatalf("requests = %+v", reqs)
+		t.Fatalf("same-ns requests = %+v, want [mapped]", reqs)
+	}
+	pubCache := modelCache(testCacheName, "Ready", "c", "")
+	pubCache.SetNamespace("modelhub-public")
+	reqs = r.tasksForModelCache(context.Background(), pubCache)
+	if len(reqs) != 1 || reqs[0].Namespace != "team-a" || reqs[0].Name != cross.Name {
+		t.Fatalf("cross-ns requests = %+v, want [team-a/cross-ns]", reqs)
 	}
 	other := modelCache("other-cache", "Ready", "c", "")
 	if reqs := r.tasksForModelCache(context.Background(), other); len(reqs) != 0 {
@@ -185,17 +196,16 @@ func TestTasksForModelCache(t *testing.T) {
 }
 
 // Mount paths overlap when one equals the other or nests under it, whatever
-// the claim, matching the webhook's rule for sharedStorage and publicData.
+// the claim, matching the webhook's rule for sharedStorage.
 // A nested mount silently hides part of the outer volume, and two mounts at
 // one path make the Pod invalid.
 func TestModelMountsRejectOverlappingPaths(t *testing.T) {
 	cases := []struct {
-		name       string
-		storage    []trainjobv1alpha1.StorageMount
-		publicData *trainjobv1alpha1.StorageMount
-		mountPath  string
-		claim      string
-		reason     string
+		name      string
+		storage   []trainjobv1alpha1.StorageMount
+		mountPath string
+		claim     string
+		reason    string
 	}{
 		{
 			name:      "nested under sharedStorage with another claim",
@@ -208,9 +218,9 @@ func TestModelMountsRejectOverlappingPaths(t *testing.T) {
 			mountPath: testCachePath, claim: testClaimName, reason: reasonMountPathConflict,
 		},
 		{
-			name:       "nested under publicData",
-			publicData: &trainjobv1alpha1.StorageMount{ClaimName: "public", MountPath: "/data"},
-			mountPath:  "/data/models/qwen2-cache", claim: testClaimName, reason: reasonMountPathConflict,
+			name:      "nested under sharedStorage data dir",
+			storage:   []trainjobv1alpha1.StorageMount{{ClaimName: "public", MountPath: "/data"}},
+			mountPath: "/data/models/qwen2-cache", claim: testClaimName, reason: reasonMountPathConflict,
 		},
 		{
 			name:      "platform shared memory",
@@ -226,7 +236,6 @@ func TestModelMountsRejectOverlappingPaths(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			tk := freshTask("overlap", 1, 1)
 			tk.Spec.SharedStorage = tc.storage
-			tk.Spec.PublicData = tc.publicData
 			tk.Spec.ModelMounts = []trainjobv1alpha1.ModelMountSpec{{
 				ModelCache: testCacheName, MountPath: tc.mountPath,
 			}}

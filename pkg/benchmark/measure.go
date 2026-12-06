@@ -19,8 +19,6 @@ limitations under the License.
 package benchmark
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -29,35 +27,22 @@ import (
 	"strings"
 
 	trainjobv1alpha1 "github.com/scclabs/trainjob/api/v1alpha1"
+	"github.com/scclabs/trainjob/pkg/naming"
 )
 
 const (
 	ncclSummaryLabel = "Avg bus bandwidth"
 	defaultNCCLUnit  = "GB/s"
-	maxName          = 63
 )
 
-// DefaultCommand returns the default launcher command when BenchmarkSuite.Spec.Command is unset.
+// DefaultCommand returns the default launcher command when BenchmarkSuite.Spec.Template.Command is unset.
 func DefaultCommand() []string {
 	return []string{"all_reduce_perf -b 8M -e 256M -f 2 -g 1"}
 }
 
 // StepTaskName returns a deterministic <=63 char TrainTask name for a worker count rung.
 func StepTaskName(suiteName string, workers int32) string {
-	suffix := "-w" + strconv.Itoa(int(workers))
-	full := suiteName + suffix
-	if len(full) <= maxName {
-		return full
-	}
-	sum := sha256.Sum256([]byte(suiteName + "/" + suffix))
-	hash := hex.EncodeToString(sum[:4])
-	tail := "-" + hash + suffix
-	headLen := max(maxName-len(tail), 1)
-	head := strings.TrimRight(suiteName[:headLen], "-")
-	if head == "" {
-		head = "b"
-	}
-	return head + tail
+	return naming.QualifiedName(suiteName, "w"+strconv.Itoa(int(workers)))
 }
 
 // ParseMetric extracts the last reported benchmark measurement from container output.

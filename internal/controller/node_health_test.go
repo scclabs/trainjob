@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -24,6 +25,8 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 
 	trainerv1alpha1 "github.com/kubeflow/trainer/v2/pkg/apis/trainer/v1alpha1"
 
@@ -288,12 +291,155 @@ func TestFailureSummaryPrefersEarliestFailure(t *testing.T) {
 
 // Truncation must keep valid UTF-8 even without a newline to align on.
 func TestTruncateSummaryKeepsUTF8(t *testing.T) {
-	msg := strings.Repeat("显存不足", 400) // 3-byte runes, no newline
+	msg := strings.Repeat("显存不足", 600) // 3-byte runes, no newline
 	got := truncateSummary(msg)
 	if !utf8.ValidString(got) {
 		t.Fatal("truncated summary is not valid UTF-8")
 	}
 	if len(got) > maxFailureSummaryLen+3 || !strings.HasPrefix(got, "...") {
 		t.Fatalf("len=%d prefix=%q", len(got), got[:6])
+	}
+}
+
+// Grey-fault communication/hardware crash on a healthy node excludes the root-cause
+// node and files a Suspected NodeReport for asynchronous diagnosis.
+func TestGreyFaultFilesSuspectedNodeReportAndExcludesNode(t *testing.T) {
+	tk := task("nccl-hang", 2, 0)
+	tk.Status.StartedRound = 2
+	pod0 := workerPod(tk.Name, 2, "gn-suspect")
+	pod0.Status = corev1.PodStatus{
+		Phase: corev1.PodFailed,
+		ContainerStatuses: []corev1.ContainerStatus{{
+			Name: render.NodeContainerName,
+			State: corev1.ContainerState{
+				Terminated: &corev1.ContainerStateTerminated{
+					ExitCode:   1,
+					Message:    "DistBackendError: [Rank 0] Watchdog caught collective operation timeout: NCCL watchdog timeout",
+					FinishedAt: metav1.NewTime(fixedNow),
+				},
+			},
+		}},
+	}
+	pod1 := workerPod(tk.Name, 2, "gn-peer")
+	pod1.Name = tk.Name + "-node-0-1"
+	pod1.Status = corev1.PodStatus{
+		Phase: corev1.PodFailed,
+		ContainerStatuses: []corev1.ContainerStatus{{
+			Name: render.NodeContainerName,
+			State: corev1.ContainerState{
+				Terminated: &corev1.ContainerStateTerminated{
+					ExitCode:   143,
+					Message:    "SIGTERM",
+					FinishedAt: metav1.NewTime(fixedNow.Add(10 * time.Second)),
+				},
+			},
+		}},
+	}
+	tj := &trainerv1alpha1.TrainJob{
+		Name: render.Names(tk.Name, render.Round{RunID: 1, Round: 2}), Namespace: tk.Namespace,
+	}
+	r, c := newReconciler(t, tk, pod0, pod1, tj, gpuNode("gn-suspect", 8), gpuNode("gn-peer", 8))
+
+	reconcileOnce(t, r, tk.Name)
+
+	got := getTask(t, c, tk.Name)
+	if len(got.Status.ExcludedNodes) != 1 || got.Status.ExcludedNodes[0] != "gn-suspect" {
+		t.Fatalf("excludedNodes = %v, want [gn-suspect]", got.Status.ExcludedNodes)
+	}
+	var reports unstructured.UnstructuredList
+	reports.SetGroupVersionKind(NodeReportGVK.GroupVersion().WithKind("NodeReportList"))
+	if err := c.List(context.Background(), &reports); err != nil {
+		t.Fatalf("list nodereports: %v", err)
+	}
+	if len(reports.Items) != 1 {
+		t.Fatalf("nodereports count = %d, want 1", len(reports.Items))
+	}
+	spec, _, _ := unstructured.NestedMap(reports.Items[0].Object, "spec")
+	if spec["nodeName"] != "gn-suspect" || spec["severity"] != "Suspected" || spec["source"] != "trainjob" {
+		t.Fatalf("unexpected NodeReport spec: %+v", spec)
+	}
+}
+
+// User report-worker action excludes the worker's node, creates NodeReport(source=user),
+// and reschedules under NodeFailureCount without burning RestartCount.
+func TestReportWorkerActionExcludesNodeAndFilesUserReport(t *testing.T) {
+	const stragglerNode = "gn-straggler"
+	tk := task("manual-evict", 2, 0)
+	tk.Annotations = map[string]string{AnnotationAction: "report-worker=1:u1"}
+	tk.Status.StartedRound = 2
+	tk.Status.Workers = []trainjobv1alpha1.WorkerPod{
+		{Name: tk.Name + "-node-0-0", WorkerIndex: 0, Node: "gn-good"},
+		{Name: tk.Name + "-node-0-1", WorkerIndex: 1, Node: stragglerNode},
+	}
+	tj := &trainerv1alpha1.TrainJob{
+		Name: render.Names(tk.Name, render.Round{RunID: 1, Round: 2}), Namespace: tk.Namespace,
+	}
+	r, c := newReconciler(t, tk, tj, gpuNode("gn-good", 8), gpuNode(stragglerNode, 8))
+
+	reconcileOnce(t, r, tk.Name)
+
+	got := getTask(t, c, tk.Name)
+	if got.Status.AppliedAction != "report-worker=1:u1" {
+		t.Fatalf("appliedAction = %q, want report-worker=1:u1", got.Status.AppliedAction)
+	}
+	if got.Status.NodeFailureCount != 1 || got.Status.RestartCount != 0 {
+		t.Fatalf("nodeFailureCount=%d restartCount=%d, want 1/0", got.Status.NodeFailureCount, got.Status.RestartCount)
+	}
+	if len(got.Status.ExcludedNodes) != 1 || got.Status.ExcludedNodes[0] != stragglerNode {
+		t.Fatalf("excludedNodes = %v, want [%s]", got.Status.ExcludedNodes, stragglerNode)
+	}
+	if got.Status.Phase != trainjobv1alpha1.PhaseRecovering || got.Status.Round != 3 {
+		t.Fatalf("phase=%q round=%d, want Recovering/3", got.Status.Phase, got.Status.Round)
+	}
+
+	var reports unstructured.UnstructuredList
+	reports.SetGroupVersionKind(NodeReportGVK.GroupVersion().WithKind("NodeReportList"))
+	if err := c.List(context.Background(), &reports); err != nil {
+		t.Fatalf("list nodereports: %v", err)
+	}
+	if len(reports.Items) != 1 {
+		t.Fatalf("nodereports count = %d, want 1", len(reports.Items))
+	}
+	spec, _, _ := unstructured.NestedMap(reports.Items[0].Object, "spec")
+	if spec["nodeName"] != stragglerNode || spec["source"] != "user" {
+		t.Fatalf("unexpected user NodeReport spec: %+v", spec)
+	}
+}
+
+// Node watch predicate fires only on healthy->unhealthy transitions or deletes,
+// and mapNodeToTasks enqueues active tasks running on that node.
+func TestNodeHealthPredicateAndMapNodeToTasks(t *testing.T) {
+	active := task("active-on-gn1", 1, 0)
+	active.Status.Phase = trainjobv1alpha1.PhaseRunning
+	active.Status.Workers = []trainjobv1alpha1.WorkerPod{{Name: "p0", Node: "gn-1"}}
+
+	done := task("done-on-gn1", 1, 0)
+	done.Status.Phase = trainjobv1alpha1.PhaseSucceeded
+	done.Status.Workers = []trainjobv1alpha1.WorkerPod{{Name: "p1", Node: "gn-1"}}
+
+	pod := workerPod(active.Name, 2, "gn-1")
+	r, _ := newReconciler(t, active, done, pod)
+	r.UnhealthyNodeTaints = mustRules(ParseNodeTaintRules([]string{testUnhealthyTaintKey}))
+
+	pred := r.nodeHealthTransitionPredicate()
+	healthyA := gpuNode("gn-1", 8)
+	healthyB := gpuNode("gn-1", 8)
+	healthyB.ResourceVersion = "2"
+	if pred.Update(event.UpdateEvent{ObjectOld: healthyA, ObjectNew: healthyB}) {
+		t.Fatal("heartbeat update between two healthy Node states must not wake reconciler")
+	}
+
+	tainted := gpuNode("gn-1", 8)
+	tainted.Spec.Taints = []corev1.Taint{{Key: testUnhealthyTaintKey, Effect: corev1.TaintEffectNoSchedule}}
+	if !pred.Update(event.UpdateEvent{ObjectOld: healthyA, ObjectNew: tainted}) {
+		t.Fatal("healthy -> tainted transition must wake reconciler")
+	}
+	if pred.Update(event.UpdateEvent{ObjectOld: tainted, ObjectNew: tainted}) {
+		t.Fatal("already-unhealthy -> unhealthy update must not re-fire")
+	}
+
+	reqs := r.mapNodeToTasks(context.Background(), tainted)
+	if len(reqs) != 1 || reqs[0].Name != active.Name {
+		t.Fatalf("mapNodeToTasks = %+v, want only [%s]", reqs, active.Name)
 	}
 }

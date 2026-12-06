@@ -29,6 +29,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	trainjobv1alpha1 "github.com/scclabs/trainjob/api/v1alpha1"
+	"github.com/scclabs/trainjob/internal/render"
 )
 
 func TestHealthzAndIndex(t *testing.T) {
@@ -51,27 +52,31 @@ func TestHealthzAndIndex(t *testing.T) {
 	}
 }
 
-func TestAPITasks(t *testing.T) {
+func TestAPITasksLiveMeteringAndDefaultQueue(t *testing.T) {
 	s := runtime.NewScheme()
 	_ = trainjobv1alpha1.AddToScheme(s)
+	now := time.Date(2026, 4, 1, 12, 0, 0, 0, time.UTC)
+	segStart := metav1.NewTime(now.Add(-120 * time.Second))
 
 	t1 := &trainjobv1alpha1.TrainTask{
 		Name:              "older-job",
 		Namespace:         "ns-a",
+		Labels:            map[string]string{render.QueueNameLabel: "gpu"},
 		CreationTimestamp: metav1.NewTime(time.Date(2026, 4, 1, 10, 0, 0, 0, time.UTC)),
 		Spec: trainjobv1alpha1.TrainTaskSpec{
 			Image:     "pytorch:2.5",
 			Command:   []string{"python train.py"},
 			Workers:   2,
-			QueueName: "gpu",
 			Resources: trainjobv1alpha1.WorkerResources{GPUsPerWorker: 8},
 			RunID:     1,
 		},
 		Status: trainjobv1alpha1.TrainTaskStatus{
-			Phase:             trainjobv1alpha1.PhaseRunning,
-			Round:             1,
-			MeteredSeconds:    120,
-			MeteredGPUSeconds: 1920,
+			Phase:            trainjobv1alpha1.PhaseRunning,
+			Round:            1,
+			SegmentStartedAt: &segStart,
+			Segments: []trainjobv1alpha1.RunSegment{{
+				RunID: 1, Round: 1, StartedAt: &segStart, Workers: 2, GPUsPerWorker: 8,
+			}},
 			Workers: []trainjobv1alpha1.WorkerPod{
 				{Name: "p0", Node: "n0", Phase: "Running", Ready: true},
 				{Name: "p1", Node: "n1", Phase: "Running", Ready: false},
@@ -96,7 +101,10 @@ func TestAPITasks(t *testing.T) {
 	}
 
 	c := fake.NewClientBuilder().WithScheme(s).WithObjects(t1, t2).Build()
-	h := Handler(c)
+	h := HandlerWithConfig(c, Config{
+		DefaultQueueName: "default-queue",
+		Now:              func() time.Time { return now },
+	})
 
 	req := httptest.NewRequest(http.MethodGet, "/api/tasks", nil)
 	rec := httptest.NewRecorder()
@@ -115,12 +123,14 @@ func TestAPITasks(t *testing.T) {
 	if len(resp.Tasks) != 2 {
 		t.Fatalf("got %d tasks, want 2", len(resp.Tasks))
 	}
-	// Sorted newest first.
-	if resp.Tasks[0].Name != "newer-job" || resp.Tasks[0].Reason != trainjobv1alpha1.ReasonExitCode {
+	// Newer task had no queue label -> inherits DefaultQueueName.
+	if resp.Tasks[0].Name != "newer-job" || resp.Tasks[0].QueueName != "default-queue" {
 		t.Fatalf("first task mismatch: %+v", resp.Tasks[0])
 	}
+	// Older task has an open segment of 120s on 2x8 GPUs = 1920 GPU-s computed live!
 	if resp.Tasks[1].Name != "older-job" ||
 		resp.Tasks[1].ReadyWorkers != 1 ||
+		resp.Tasks[1].MeteredSeconds != 120 ||
 		resp.Tasks[1].MeteredGPUSeconds != 1920 ||
 		resp.Tasks[1].QueueName != "gpu" {
 		t.Fatalf("second task mismatch: %+v", resp.Tasks[1])
