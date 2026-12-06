@@ -156,10 +156,11 @@ func cartesianProduct(keys []string, values map[string][]string, capSize int) []
 	for _, k := range keys {
 		vals := values[k]
 		next := make([][]string, 0, min(len(cur)*len(vals), capSize))
+	expand:
 		for _, prefix := range cur {
 			for _, v := range vals {
 				if len(next) >= capSize {
-					return next
+					break expand
 				}
 				row := make([]string, len(prefix)+1)
 				copy(row, prefix)
