@@ -23,17 +23,18 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	trainjobv1alpha1 "github.com/scclabs/trainjob/api/v1alpha1"
+	"github.com/scclabs/trainjob/internal/render"
 )
 
 func TestNextTrialDesiredState(t *testing.T) {
 	grpWith := func(suspend bool) *trainjobv1alpha1.TrainTaskGroup {
 		return &trainjobv1alpha1.TrainTaskGroup{Spec: trainjobv1alpha1.TrainTaskGroupSpec{Suspend: suspend}}
 	}
-	running := &trainjobv1alpha1.TrainTask{Spec: trainjobv1alpha1.TrainTaskSpec{DesiredState: trainjobv1alpha1.DesiredStateRunning},
+	running := &trainjobv1alpha1.TrainTask{
 		Status: trainjobv1alpha1.TrainTaskStatus{Phase: trainjobv1alpha1.PhaseRunning}}
-	succeeded := &trainjobv1alpha1.TrainTask{Spec: trainjobv1alpha1.TrainTaskSpec{DesiredState: trainjobv1alpha1.DesiredStateRunning},
+	succeeded := &trainjobv1alpha1.TrainTask{
 		Status: trainjobv1alpha1.TrainTaskStatus{Phase: trainjobv1alpha1.PhaseSucceeded}}
-	stopped := &trainjobv1alpha1.TrainTask{Spec: trainjobv1alpha1.TrainTaskSpec{DesiredState: trainjobv1alpha1.DesiredStateStopped, Suspend: true},
+	stopped := &trainjobv1alpha1.TrainTask{Spec: trainjobv1alpha1.TrainTaskSpec{Suspend: true},
 		Status: trainjobv1alpha1.TrainTaskStatus{Phase: trainjobv1alpha1.PhaseStopped}}
 	queuedPaused := &trainjobv1alpha1.TrainTask{Spec: trainjobv1alpha1.TrainTaskSpec{Suspend: true},
 		Status: trainjobv1alpha1.TrainTaskStatus{Phase: trainjobv1alpha1.PhaseQueued}}
@@ -190,18 +191,18 @@ func TestEqualGroupStatus(t *testing.T) {
 }
 
 func TestApplyRunControl(t *testing.T) {
-	spec := &trainjobv1alpha1.TrainTaskSpec{DesiredState: trainjobv1alpha1.DesiredStateStopped, Suspend: true}
+	spec := &trainjobv1alpha1.TrainTaskSpec{Suspend: true}
 	applyRunControl(spec, true)
-	if spec.DesiredState != trainjobv1alpha1.DesiredStateRunning || spec.Suspend {
+	if spec.Suspend {
 		t.Fatalf("run=true produced %+v", spec)
 	}
 	applyRunControl(spec, false)
-	if spec.DesiredState != trainjobv1alpha1.DesiredStateStopped || !spec.Suspend {
+	if !spec.Suspend {
 		t.Fatalf("run=false produced %+v", spec)
 	}
 }
 
-func TestChildGroupAnnotations(t *testing.T) {
+func TestPropagateChildMetadata(t *testing.T) {
 	tests := []struct {
 		name string
 		in   map[string]string
@@ -217,13 +218,13 @@ func TestChildGroupAnnotations(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			grp := &trainjobv1alpha1.TrainTaskGroup{}
 			grp.Annotations = tt.in
-			got := childGroupAnnotations(grp)
+			_, got := render.PropagateChildMetadata(&grp.ObjectMeta, map[string]string{GroupLabel: "g"})
 			if len(got) != len(tt.want) {
-				t.Fatalf("childGroupAnnotations = %v, want %v", got, tt.want)
+				t.Fatalf("PropagateChildMetadata annotations = %v, want %v", got, tt.want)
 			}
 			for k, v := range tt.want {
 				if got[k] != v {
-					t.Fatalf("childGroupAnnotations[%q] = %q, want %q", k, got[k], v)
+					t.Fatalf("PropagateChildMetadata[%q] = %q, want %q", k, got[k], v)
 				}
 			}
 		})

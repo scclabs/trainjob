@@ -185,7 +185,7 @@ func TestRenderedObjectsPassTrainerSchema(t *testing.T) {
 			tk.Spec.WorkingDir = "/workspace"
 		}), render.Round{RunID: 1, Round: 1}},
 		{"queue-override", renderedTask("queued", 2, 4, func(tk *trainjobv1alpha1.TrainTask) {
-			tk.Spec.QueueName = "gpu-small"
+			tk.Labels = map[string]string{render.QueueNameLabel: "gpu-small"}
 		}), render.Round{RunID: 1, Round: 1}},
 	}
 
@@ -242,7 +242,7 @@ func TestTrainTaskDefaults(t *testing.T) {
 	}{
 		{"workers", s.Workers, int32(1)},
 		{"runID", s.RunID, int32(1)},
-		{"desiredState", s.DesiredState, trainjobv1alpha1.DesiredState("Running")},
+		{"suspend", s.Suspend, false},
 		{"resources.gpusPerWorker", s.Resources.GPUsPerWorker, int32(1)},
 		{"resources.cpu", s.Resources.CPU, "8"},
 		{"resources.memory", s.Resources.Memory, "32Gi"},
@@ -268,7 +268,6 @@ func TestTrainTaskSchemaRejects(t *testing.T) {
 		{"zero workers", func(s map[string]any) { s["workers"] = int64(0) }},
 		{"too many workers", func(s map[string]any) { s["workers"] = int64(257) }},
 		{"zero runID", func(s map[string]any) { s["runID"] = int64(0) }},
-		{"unknown desiredState", func(s map[string]any) { s["desiredState"] = "Paused" }},
 		{"masterPort below range", func(s map[string]any) { s["masterPort"] = int64(80) }},
 		{"masterPort above range", func(s map[string]any) { s["masterPort"] = int64(70000) }},
 		{"negative grace period", func(s map[string]any) { s["terminationGracePeriodSeconds"] = int64(-1) }},
@@ -455,9 +454,33 @@ func TestTrainTaskCELValidation(t *testing.T) {
 		mutate func(*trainjobv1alpha1.TrainTask)
 	}{
 		{"image", func(x *trainjobv1alpha1.TrainTask) { x.Spec.Image = "example/other:v2" }},
+		{"command", func(x *trainjobv1alpha1.TrainTask) { x.Spec.Command = []string{"echo changed"} }},
 		{"workers", func(x *trainjobv1alpha1.TrainTask) { x.Spec.Workers = 4 }},
 		{"instanceTypeRef", func(x *trainjobv1alpha1.TrainTask) { x.Spec.InstanceTypeRef = "gpu-5090-8x" }},
-		{"queueName", func(x *trainjobv1alpha1.TrainTask) { x.Spec.QueueName = "other-queue" }},
+		{"workingDir", func(x *trainjobv1alpha1.TrainTask) { x.Spec.WorkingDir = "/other" }},
+		{"masterPort", func(x *trainjobv1alpha1.TrainTask) { x.Spec.MasterPort = new(int32(29501)) }},
+		{"rdma", func(x *trainjobv1alpha1.TrainTask) { x.Spec.RDMA = new(false) }},
+		{"modelMounts", func(x *trainjobv1alpha1.TrainTask) {
+			x.Spec.ModelMounts = []trainjobv1alpha1.ModelMountSpec{{ModelCache: "qwen"}}
+		}},
+		{"sharedStorage", func(x *trainjobv1alpha1.TrainTask) {
+			x.Spec.SharedStorage = []trainjobv1alpha1.StorageMount{{ClaimName: "pvc", MountPath: "/mnt"}}
+		}},
+		{"imagePullSecrets", func(x *trainjobv1alpha1.TrainTask) {
+			x.Spec.ImagePullSecrets = []corev1.LocalObjectReference{{Name: "sec"}}
+		}},
+		{"nodeSelector", func(x *trainjobv1alpha1.TrainTask) {
+			x.Spec.NodeSelector = map[string]string{"zone": "a"}
+		}},
+		{"tolerations", func(x *trainjobv1alpha1.TrainTask) {
+			x.Spec.Tolerations = []corev1.Toleration{{Key: "k", Operator: corev1.TolerationOpExists}}
+		}},
+		{"env", func(x *trainjobv1alpha1.TrainTask) {
+			x.Spec.Env = []corev1.EnvVar{{Name: "LR", Value: "1e-3"}}
+		}},
+		{"envFrom", func(x *trainjobv1alpha1.TrainTask) {
+			x.Spec.EnvFrom = []corev1.EnvFromSource{{ConfigMapRef: &corev1.ConfigMapEnvSource{Name: "cm"}}}
+		}},
 	} {
 		t.Run("freeze-"+tc.name, func(t *testing.T) {
 			cur := &trainjobv1alpha1.TrainTask{}
@@ -534,5 +557,54 @@ func TestTrainTaskGroupCELValidation(t *testing.T) {
 	}
 	if err := k8sClient.Create(ctx(t), valid); err != nil {
 		t.Fatalf("valid sweep group rejected: %v", err)
+	}
+}
+
+// TestBenchmarkSuiteAndNodeReportContract verifies BenchmarkSuite template CEL
+// rules (template.image required, template.command optional) and verifies that
+// unstructured NodeReport objects created by trainjob pass the synced NodeReport CRD.
+func TestBenchmarkSuiteAndNodeReportContract(t *testing.T) {
+	missingImg := &trainjobv1alpha1.BenchmarkSuite{
+		Name: "bench-no-img", Namespace: testNamespace,
+		Spec: trainjobv1alpha1.BenchmarkSuiteSpec{
+			WorkerCounts: []int32{1, 2},
+		},
+	}
+	if err := k8sClient.Create(ctx(t), missingImg); err == nil || !apierrors.IsInvalid(err) {
+		t.Fatalf("BenchmarkSuite without template.image: got %v, want Invalid", err)
+	}
+
+	validSuite := &trainjobv1alpha1.BenchmarkSuite{
+		Name: "bench-valid", Namespace: testNamespace,
+		Spec: trainjobv1alpha1.BenchmarkSuiteSpec{
+			Template:     trainjobv1alpha1.TrainTaskSpec{Image: "ghcr.io/scclabs/nccl-bench:v1"},
+			WorkerCounts: []int32{1, 2},
+		},
+	}
+	if err := k8sClient.Create(ctx(t), validSuite); err != nil {
+		t.Fatalf("valid BenchmarkSuite without command rejected: %v", err)
+	}
+
+	report := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "nodehealth.scclabs.dev/v1alpha1",
+		"kind":       "NodeReport",
+		"metadata": map[string]any{
+			"name": "contract-suspected-report",
+			"labels": map[string]any{
+				render.ManagedByLabel: render.ManagedByValue,
+				render.TaskLabel:      "sample-task",
+			},
+		},
+		"spec": map[string]any{
+			"nodeName": "gn-contract-1",
+			"severity": "Suspected",
+			"source":   "trainjob",
+			"taskRef":  testNamespace + "/sample-task",
+			"reason":   "SuspectedGreyFault",
+			"evidence": "NCCL watchdog timeout on rank 0",
+		},
+	}}
+	if err := k8sClient.Create(ctx(t), report); err != nil {
+		t.Fatalf("unstructured NodeReport rejected by synced NodeReport CRD: %v", err)
 	}
 }

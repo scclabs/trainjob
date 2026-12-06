@@ -17,6 +17,8 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"time"
+
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -43,16 +45,6 @@ const (
 	PhaseStopped TrainTaskPhase = "Stopped"
 	// PhaseInterrupted means the task was preempted or queue-timed-out and will not restart (已中断).
 	PhaseInterrupted TrainTaskPhase = "Interrupted"
-)
-
-// DesiredState lets users stop and continue a task without deleting it.
-type DesiredState string
-
-const (
-	// DesiredStateRunning means the task should run (创建、继续运行).
-	DesiredStateRunning DesiredState = "Running"
-	// DesiredStateStopped means the task should stop and release its workers (停止).
-	DesiredStateStopped DesiredState = "Stopped"
 )
 
 // End reasons recorded on a run segment and in status.message.
@@ -152,7 +144,7 @@ type FaultTolerance struct {
 	MaxRestarts int32 `json:"maxRestarts,omitempty"`
 
 	// MaxPreemptions is the platform-side re-queue budget consumed by preemptions
-	// (default 40). It is not part of the user-facing create form.
+	// (default 40).
 	// +optional
 	// +kubebuilder:default=40
 	// +kubebuilder:validation:Minimum=0
@@ -186,16 +178,21 @@ type TrainTaskSpec struct {
 	// +kubebuilder:validation:MaxLength=200
 	Description string `json:"description,omitempty"`
 
-	// Image is the training container image.
+	// Image is the training container image (required on TrainTask; optional on
+	// templates when overridden by members).
+	// +optional
 	// +kubebuilder:validation:MinLength=1
-	Image string `json:"image"`
+	Image string `json:"image,omitempty"`
 
 	// Command is the startup command. The lines are joined and run by the
 	// image's POSIX shell (`/bin/sh -c`), which re-executes it under `bash -lc`
-	// when the image provides bash. Images without any shell (distroless) are
-	// not supported. Exit code 0 means success, anything else means failure.
+	// when the image provides bash. Exit code 0 means success, anything else
+	// means failure. Required on TrainTask; defaults to all_reduce_perf when
+	// omitted in BenchmarkSuite.spec.template.
+	// +optional
 	// +kubebuilder:validation:MinItems=1
-	Command []string `json:"command"`
+	// +kubebuilder:validation:MaxItems=64
+	Command []string `json:"command,omitempty"`
 
 	// Workers is the number of workers (>= 1). All workers are scheduled as a gang.
 	// +kubebuilder:default=1
@@ -212,12 +209,8 @@ type TrainTaskSpec struct {
 	GPUType string `json:"gpuType,omitempty"`
 
 	// InstanceTypeRef names a cluster-scoped workspace.scclabs.dev/v1alpha1
-	// InstanceType flavor. The operator resolves it in memory: the flavor wins
-	// for resources (cpu/memory/gpusPerWorker/ephemeralStorage) and gpuType,
-	// contributes its nodeSelector and tolerations, and provides RDMA settings
-	// when workspace.scclabs.dev/rdma=true (or spec.rdma=true) is requested.
-	// The stored spec keeps the user's bytes and status records the resolved
-	// flavor and effective compute shape.
+	// InstanceType flavor. The operator resolves it in memory without mutating
+	// spec, and records the resolved flavor and effective shape in status.
 	// +optional
 	// +kubebuilder:validation:MaxLength=63
 	InstanceTypeRef string `json:"instanceTypeRef,omitempty"`
@@ -227,17 +220,18 @@ type TrainTaskSpec struct {
 
 	// ImagePullSecrets references secrets in the same namespace for pulling
 	// private training images.
+	// +kubebuilder:validation:MaxItems=16
 	ImagePullSecrets []corev1.LocalObjectReference `json:"imagePullSecrets,omitempty"`
 
 	// NodeSelector is merged into the worker node selector.
 	NodeSelector map[string]string `json:"nodeSelector,omitempty"`
 
 	// Tolerations are applied to every worker pod.
+	// +kubebuilder:validation:MaxItems=32
 	Tolerations []corev1.Toleration `json:"tolerations,omitempty"`
 
 	// Env is injected into every worker pod as-is, including credentials, so do
-	// not place plaintext secrets in this user-readable field. The read-only UI
-	// does not render Env.
+	// not place plaintext secrets in this user-readable field.
 	// +kubebuilder:validation:MaxItems=256
 	Env []corev1.EnvVar `json:"env,omitempty"`
 
@@ -245,18 +239,14 @@ type TrainTaskSpec struct {
 	// +kubebuilder:validation:MaxItems=64
 	EnvFrom []corev1.EnvFromSource `json:"envFrom,omitempty"`
 
-	// SharedStorage is mounted read-write into every worker.
+	// SharedStorage mounts PVCs into every worker (read-write or read-only).
+	// +kubebuilder:validation:MaxItems=32
 	SharedStorage []StorageMount `json:"sharedStorage,omitempty"`
 
 	// ModelMounts mounts warmed ModelHub caches read-only into every worker.
-	// Each entry resolves a ModelCache to its ready mount coordinates, so the
-	// task does not need to know the underlying claim.
 	// +optional
+	// +kubebuilder:validation:MaxItems=32
 	ModelMounts []ModelMountSpec `json:"modelMounts,omitempty"`
-
-	// PublicData is an optional read-only platform dataset mount.
-	// Deprecated: use spec.sharedStorage with readOnly: true instead.
-	PublicData *StorageMount `json:"publicData,omitempty"`
 
 	// RDMA controls whether workers request hostNetwork and an RDMA device.
 	// Nil defaults to auto (enabled when workers > 1 and gpusPerWorker >= 8).
@@ -287,181 +277,75 @@ type TrainTaskSpec struct {
 	// +kubebuilder:default={}
 	FaultTolerance FaultTolerance `json:"faultTolerance,omitempty"`
 
-	// DesiredState stops or continues the task. Stopping releases workers and
-	// keeps RUN_ID; continuing resets both restart counters.
-	// Deprecated: use spec.suspend instead.
-	// +kubebuilder:default=Running
-	// +kubebuilder:validation:Enum=Running;Stopped
-	DesiredState DesiredState `json:"desiredState,omitempty"`
-
 	// RunID is the user-facing run identifier. It starts at 1, stays unchanged
 	// across automatic restarts and continue operations, and increments on re-run.
 	// +kubebuilder:default=1
 	// +kubebuilder:validation:Minimum=1
 	RunID int32 `json:"runID,omitempty"`
 
-	// Suspend stops the underlying TrainJob without ending the task
-	// (equivalent to DesiredState=Stopped, kept for Jobs-style UX).
+	// Suspend stops the underlying TrainJob and releases workers without deleting
+	// the task; clearing Suspend resumes execution under the same RunID.
 	Suspend bool `json:"suspend,omitempty"`
-
-	// QueueName is the Kueue LocalQueue in this namespace that admits the task.
-	// Deprecated: prefer the metadata label `kueue.x-k8s.io/queue-name`, which
-	// takes precedence over spec.queueName (matching devbox and workspace policy).
-	// When neither the label nor spec.queueName is set, the operator falls back
-	// to --default-queue-name (Helm defaultQueueName). Set spec.queueName to the
-	// literal "none" to opt one task out while a default queue is configured.
-	// +kubebuilder:validation:MaxLength=63
-	// +kubebuilder:validation:Pattern=`^(none|[a-z0-9]([-a-z0-9]*[a-z0-9])?)$`
-	QueueName string `json:"queueName,omitempty"`
 }
 
 // RunSegment is one metered run segment: from the moment every worker is running
 // to the moment the round ends.
 type RunSegment struct {
-	// RunID is the run this segment belongs to.
-	RunID int32 `json:"runID"`
-	// Round is the 1-based attempt index within the run.
-	Round int32 `json:"round"`
-	// StartedAt is when all workers started running.
-	StartedAt *metav1.Time `json:"startedAt,omitempty"`
-	// EndedAt is when the round ended.
-	EndedAt *metav1.Time `json:"endedAt,omitempty"`
-	// EndReason is one of the Reason* constants.
-	EndReason string `json:"endReason,omitempty"`
-	// MeteredSeconds is the metered duration of the segment.
-	MeteredSeconds int64 `json:"meteredSeconds"`
-	// Workers is the worker count the segment was metered at.
-	Workers int32 `json:"workers,omitempty"`
-	// GPUsPerWorker is the per-worker GPU count the segment was metered at.
-	GPUsPerWorker int32 `json:"gpusPerWorker,omitempty"`
+	RunID          int32        `json:"runID"`
+	Round          int32        `json:"round"`
+	StartedAt      *metav1.Time `json:"startedAt,omitempty"`
+	EndedAt        *metav1.Time `json:"endedAt,omitempty"`
+	EndReason      string       `json:"endReason,omitempty"`
+	MeteredSeconds int64        `json:"meteredSeconds"`
+	Workers        int32        `json:"workers,omitempty"`
+	GPUsPerWorker  int32        `json:"gpusPerWorker,omitempty"`
 }
 
 // WorkerPod reports one worker's placement.
 type WorkerPod struct {
-	// Name is the pod name.
-	Name string `json:"name"`
-	// WorkerIndex is PET_NODE_RANK.
-	WorkerIndex int32 `json:"workerIndex,omitempty"`
-	// Node is the node the worker landed on.
-	Node string `json:"node,omitempty"`
-	// Phase is the pod phase.
-	Phase string `json:"phase,omitempty"`
-	// Ready reports whether the PodReady condition is True.
-	Ready bool `json:"ready,omitempty"`
+	Name        string `json:"name"`
+	WorkerIndex int32  `json:"workerIndex,omitempty"`
+	Node        string `json:"node,omitempty"`
+	Phase       string `json:"phase,omitempty"`
+	Ready       bool   `json:"ready,omitempty"`
 }
 
 // TrainTaskStatus defines the observed state of TrainTask.
 type TrainTaskStatus struct {
-	// Phase is the current lifecycle phase.
-	Phase TrainTaskPhase `json:"phase,omitempty"`
-
-	// Message explains the current phase or the terminal reason.
-	Message string `json:"message,omitempty"`
-
-	// Reason is a machine-readable terminal / recovery reason.
-	Reason string `json:"reason,omitempty"`
-
-	// StartingStep is the current step while Phase=Starting.
-	StartingStep string `json:"startingStep,omitempty"`
-
-	// RunID is the RUN_ID currently executing.
-	RunID int32 `json:"runID,omitempty"`
-
-	// Round is the 1-based attempt counter within the current run.
-	Round int32 `json:"round,omitempty"`
-
-	// StartedRound is the round whose TrainJob exists right now (0 when none).
-	// It lets the operator tell its own deletions from platform preemption.
-	StartedRound int32 `json:"startedRound,omitempty"`
-
-	// RestartCount is the failure-class restart budget already consumed.
-	RestartCount int32 `json:"restartCount,omitempty"`
-
-	// PreemptionCount is the preemption re-queue budget already consumed.
-	PreemptionCount int32 `json:"preemptionCount,omitempty"`
-
-	// NodeFailureCount is the node-failure restart budget already consumed.
-	NodeFailureCount int32 `json:"nodeFailureCount,omitempty"`
-
-	// MaxRestarts, MaxPreemptions and MaxNodeFailures mirror the effective budgets for display.
-	MaxRestarts     int32 `json:"maxRestarts,omitempty"`
-	MaxPreemptions  int32 `json:"maxPreemptions,omitempty"`
-	MaxNodeFailures int32 `json:"maxNodeFailures,omitempty"`
-
-	// LastFailureSummary captures the termination message (populated via
-	// FallbackToLogsOnError) from the most recent failed worker container.
-	LastFailureSummary string `json:"lastFailureSummary,omitempty"`
-
-	// ExcludedNodes lists nodes excluded for the rest of this run.
-	ExcludedNodes []string `json:"excludedNodes,omitempty"`
-
-	// AppliedAction records the last action id whose status-side effects were
-	// applied, so a repeated request is honoured once.
-	AppliedAction string `json:"appliedAction,omitempty"`
-
-	// QueuedSince is when the current queue wait started.
-	QueuedSince *metav1.Time `json:"queuedSince,omitempty"`
-
-	// StartingSince is when Kueue admitted the round and its workers began
-	// starting. It starts the startup timeout; time spent in the queue is not
-	// counted against it.
-	StartingSince *metav1.Time `json:"startingSince,omitempty"`
-
-	// NextRoundAfter is the earliest time a recovering task may create its next round.
-	NextRoundAfter *metav1.Time `json:"nextRoundAfter,omitempty"`
-
-	// SegmentStartedAt is when the current metered segment started.
-	SegmentStartedAt *metav1.Time `json:"segmentStartedAt,omitempty"`
-
-	// MeteredSeconds is the accumulated metered time of the current run.
-	MeteredSeconds int64 `json:"meteredSeconds,omitempty"`
-
-	// MeteredGPUSeconds is the accumulated GPU-seconds (workers * gpusPerWorker * seconds)
-	// of the current run.
-	MeteredGPUSeconds int64 `json:"meteredGPUSeconds,omitempty"`
-
-	// ArchivedMeteredSeconds and ArchivedMeteredGPUSeconds retain totals from
-	// closed segments trimmed past the segment history cap.
-	ArchivedMeteredSeconds    int64 `json:"archivedMeteredSeconds,omitempty"`
-	ArchivedMeteredGPUSeconds int64 `json:"archivedMeteredGPUSeconds,omitempty"`
-
-	// Segments is the per-round metering history of the current run.
-	Segments []RunSegment `json:"segments,omitempty"`
-
-	// Workers reports the current worker placement.
-	Workers []WorkerPod `json:"workers,omitempty"`
-
-	// StartedAt is when all workers of the first round started running.
-	StartedAt *metav1.Time `json:"startedAt,omitempty"`
-
-	// CompletionTime is when the task entered a terminal phase.
-	CompletionTime *metav1.Time `json:"completionTime,omitempty"`
-
-	// ObservedGeneration is the last spec generation reconciled.
-	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
-
-	// InstanceType is the Workspace InstanceType flavor resolved from
-	// spec.instanceTypeRef for the current round.
-	// +optional
-	InstanceType string `json:"instanceType,omitempty"`
-
-	// Resources reports the effective per-worker compute shape for the current
-	// round (after applying spec.instanceTypeRef when set).
-	// +optional
-	Resources *WorkerResources `json:"resources,omitempty"`
-
-	// GPUType reports the effective GPU type for the current round (from
-	// spec.instanceTypeRef's gpuModel or spec.gpuType).
-	// +optional
-	GPUType string `json:"gpuType,omitempty"`
-
-	// ModelMounts reports the coordinates each spec.modelMounts entry resolved
-	// to for the current round.
-	// +optional
-	ModelMounts []ResolvedModelMount `json:"modelMounts,omitempty"`
-
-	// Conditions are standard Kubernetes conditions.
-	Conditions []metav1.Condition `json:"conditions,omitempty"`
+	Phase                     TrainTaskPhase       `json:"phase,omitempty"`
+	Message                   string               `json:"message,omitempty"`
+	Reason                    string               `json:"reason,omitempty"`
+	StartingStep              string               `json:"startingStep,omitempty"`
+	RunID                     int32                `json:"runID,omitempty"`
+	Round                     int32                `json:"round,omitempty"`
+	StartedRound              int32                `json:"startedRound,omitempty"`
+	RestartCount              int32                `json:"restartCount,omitempty"`
+	PreemptionCount           int32                `json:"preemptionCount,omitempty"`
+	NodeFailureCount          int32                `json:"nodeFailureCount,omitempty"`
+	MaxRestarts               int32                `json:"maxRestarts,omitempty"`
+	MaxPreemptions            int32                `json:"maxPreemptions,omitempty"`
+	MaxNodeFailures           int32                `json:"maxNodeFailures,omitempty"`
+	LastFailureSummary        string               `json:"lastFailureSummary,omitempty"`
+	ExcludedNodes             []string             `json:"excludedNodes,omitempty"`
+	AppliedAction             string               `json:"appliedAction,omitempty"`
+	QueuedSince               *metav1.Time         `json:"queuedSince,omitempty"`
+	StartingSince             *metav1.Time         `json:"startingSince,omitempty"`
+	NextRoundAfter            *metav1.Time         `json:"nextRoundAfter,omitempty"`
+	SegmentStartedAt          *metav1.Time         `json:"segmentStartedAt,omitempty"`
+	MeteredSeconds            int64                `json:"meteredSeconds,omitempty"`
+	MeteredGPUSeconds         int64                `json:"meteredGPUSeconds,omitempty"`
+	ArchivedMeteredSeconds    int64                `json:"archivedMeteredSeconds,omitempty"`
+	ArchivedMeteredGPUSeconds int64                `json:"archivedMeteredGPUSeconds,omitempty"`
+	Segments                  []RunSegment         `json:"segments,omitempty"`
+	Workers                   []WorkerPod          `json:"workers,omitempty"`
+	StartedAt                 *metav1.Time         `json:"startedAt,omitempty"`
+	CompletionTime            *metav1.Time         `json:"completionTime,omitempty"`
+	ObservedGeneration        int64                `json:"observedGeneration,omitempty"`
+	InstanceType              string               `json:"instanceType,omitempty"`
+	Resources                 *WorkerResources     `json:"resources,omitempty"`
+	GPUType                   string               `json:"gpuType,omitempty"`
+	ModelMounts               []ResolvedModelMount `json:"modelMounts,omitempty"`
+	Conditions                []metav1.Condition   `json:"conditions,omitempty"`
 }
 
 // +kubebuilder:object:root=true
@@ -481,9 +365,14 @@ type TrainTask struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 
+	// +kubebuilder:validation:XValidation:rule="has(self.image) && size(self.image) > 0",message="spec.image is required"
+	// +kubebuilder:validation:XValidation:rule="has(self.command) && size(self.command) > 0",message="spec.command is required"
 	// +kubebuilder:validation:XValidation:rule="self.runID >= oldSelf.runID",message="spec.runID cannot decrease"
-	// +kubebuilder:validation:XValidation:rule="self.runID != oldSelf.runID || (self.image == oldSelf.image && self.workers == oldSelf.workers && self.resources == oldSelf.resources)",message="image, workers, and resources can only change with a re-run (increment spec.runID)"
-	// +kubebuilder:validation:XValidation:rule="self.runID != oldSelf.runID || (has(self.gpuType) == has(oldSelf.gpuType) && (!has(self.gpuType) || self.gpuType == oldSelf.gpuType) && has(self.instanceTypeRef) == has(oldSelf.instanceTypeRef) && (!has(self.instanceTypeRef) || self.instanceTypeRef == oldSelf.instanceTypeRef) && has(self.workingDir) == has(oldSelf.workingDir) && (!has(self.workingDir) || self.workingDir == oldSelf.workingDir) && has(self.queueName) == has(oldSelf.queueName) && (!has(self.queueName) || self.queueName == oldSelf.queueName) && has(self.masterPort) == has(oldSelf.masterPort) && (!has(self.masterPort) || self.masterPort == oldSelf.masterPort) && has(self.rdma) == has(oldSelf.rdma) && (!has(self.rdma) || self.rdma == oldSelf.rdma))",message="gpuType, instanceTypeRef, workingDir, queueName, masterPort, and rdma can only change with a re-run (increment spec.runID)"
+	// +kubebuilder:validation:XValidation:rule="self.runID != oldSelf.runID || (self.image == oldSelf.image && self.command == oldSelf.command && self.workers == oldSelf.workers && self.resources == oldSelf.resources)",message="image, command, workers, and resources can only change with a re-run (increment spec.runID)"
+	// +kubebuilder:validation:XValidation:rule="self.runID != oldSelf.runID || (has(self.gpuType) == has(oldSelf.gpuType) && (!has(self.gpuType) || self.gpuType == oldSelf.gpuType) && has(self.instanceTypeRef) == has(oldSelf.instanceTypeRef) && (!has(self.instanceTypeRef) || self.instanceTypeRef == oldSelf.instanceTypeRef) && has(self.workingDir) == has(oldSelf.workingDir) && (!has(self.workingDir) || self.workingDir == oldSelf.workingDir) && has(self.masterPort) == has(oldSelf.masterPort) && (!has(self.masterPort) || self.masterPort == oldSelf.masterPort) && has(self.rdma) == has(oldSelf.rdma) && (!has(self.rdma) || self.rdma == oldSelf.rdma))",message="gpuType, instanceTypeRef, workingDir, masterPort, and rdma can only change with a re-run (increment spec.runID)"
+	// +kubebuilder:validation:XValidation:rule="self.runID != oldSelf.runID || (has(self.modelMounts) == has(oldSelf.modelMounts) && (!has(self.modelMounts) || self.modelMounts == oldSelf.modelMounts) && has(self.sharedStorage) == has(oldSelf.sharedStorage) && (!has(self.sharedStorage) || self.sharedStorage == oldSelf.sharedStorage) && has(self.imagePullSecrets) == has(oldSelf.imagePullSecrets) && (!has(self.imagePullSecrets) || self.imagePullSecrets == oldSelf.imagePullSecrets))",message="modelMounts, sharedStorage, and imagePullSecrets can only change with a re-run (increment spec.runID)"
+	// +kubebuilder:validation:XValidation:rule="self.runID != oldSelf.runID || (has(self.nodeSelector) == has(oldSelf.nodeSelector) && (!has(self.nodeSelector) || self.nodeSelector == oldSelf.nodeSelector) && has(self.tolerations) == has(oldSelf.tolerations) && (!has(self.tolerations) || self.tolerations == oldSelf.tolerations))",message="nodeSelector and tolerations can only change with a re-run (increment spec.runID)"
+	// +kubebuilder:validation:XValidation:rule="self.runID != oldSelf.runID || (has(self.env) == has(oldSelf.env) && (!has(self.env) || self.env == oldSelf.env) && has(self.envFrom) == has(oldSelf.envFrom) && (!has(self.envFrom) || self.envFrom == oldSelf.envFrom))",message="env and envFrom can only change with a re-run (increment spec.runID)"
 	// +kubebuilder:validation:XValidation:rule="!has(self.env) || self.env.all(e, !(e.name in ['TASK_ID','RUN_ID','RESTART_COUNT','NNODES','NODE_RANK','MASTER_ADDR','MASTER_PORT']) && !e.name.startsWith('PET_'))",message="spec.env cannot override reserved platform variables or PET_* variables"
 	// +kubebuilder:validation:XValidation:rule="!has(self.envFrom) || self.envFrom.all(s, has(s.configMapRef) != has(s.secretRef))",message="each spec.envFrom entry must set exactly one of configMapRef or secretRef"
 	Spec   TrainTaskSpec   `json:"spec,omitempty"`
@@ -547,5 +436,26 @@ func (s *TrainTaskSpec) EffectiveMaxNodeFailures() int32 {
 
 // WantsRunning reports whether the task should currently hold resources.
 func (s *TrainTaskSpec) WantsRunning() bool {
-	return s.DesiredState != DesiredStateStopped && !s.Suspend
+	return !s.Suspend
+}
+
+// LiveMeteredTotals computes total metered seconds and GPU-seconds at time now,
+// dynamically including any open running segment without requiring periodic
+// status writes to etcd.
+func (st *TrainTaskStatus) LiveMeteredTotals(now time.Time) (int64, int64) {
+	if len(st.Segments) == 0 && st.ArchivedMeteredSeconds == 0 && st.ArchivedMeteredGPUSeconds == 0 {
+		return st.MeteredSeconds, st.MeteredGPUSeconds
+	}
+	seconds := st.ArchivedMeteredSeconds
+	gpuSeconds := st.ArchivedMeteredGPUSeconds
+	for i := range st.Segments {
+		seg := &st.Segments[i]
+		sec := seg.MeteredSeconds
+		if seg.EndedAt == nil && st.SegmentStartedAt != nil && !now.IsZero() {
+			sec = max(int64(now.Sub(st.SegmentStartedAt.Time).Seconds()), 0)
+		}
+		seconds += sec
+		gpuSeconds += sec * int64(seg.Workers) * int64(seg.GPUsPerWorker)
+	}
+	return seconds, gpuSeconds
 }

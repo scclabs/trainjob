@@ -82,21 +82,21 @@ func TestTrainJobQueueNameAndSuspend(t *testing.T) {
 		t.Fatal("a queued TrainJob must be created suspended for Kueue")
 	}
 
-	// The task's own queue overrides the default.
-	tk.Spec.QueueName = "research"
+	// The task's own queue label overrides the default.
+	tk.Labels = map[string]string{QueueNameLabel: "research"}
 	tj = TrainJob(tk, round, Options{DefaultQueueName: defaultQueue})
 	if got := tj.Labels[QueueNameLabel]; got != "research" {
 		t.Fatalf("queue label = %q, want research", got)
 	}
 
 	// "none" opts a single task out even when a default queue exists.
-	tk.Spec.QueueName = NoQueue
+	tk.Labels = map[string]string{QueueNameLabel: NoQueue}
 	tj = TrainJob(tk, round, Options{DefaultQueueName: defaultQueue})
 	if _, ok := tj.Labels[QueueNameLabel]; ok {
-		t.Fatal("queueName=none must not carry a Kueue queue label")
+		t.Fatal("queue-name=none must not carry a Kueue queue label")
 	}
 	if tj.Spec.Suspend != nil {
-		t.Fatal("queueName=none must not suspend the TrainJob")
+		t.Fatal("queue-name=none must not suspend the TrainJob")
 	}
 }
 
@@ -178,9 +178,21 @@ func TestPlatformEnvAndReservedNames(t *testing.T) {
 	if env["MY_VAR"].Value != "ok" {
 		t.Fatal("user variables must be kept")
 	}
+	if env["TORCH_NCCL_ASYNC_ERROR_HANDLING"].Value != "1" {
+		t.Fatalf("TORCH_NCCL_ASYNC_ERROR_HANDLING = %q, want default 1", env["TORCH_NCCL_ASYNC_ERROR_HANDLING"].Value)
+	}
 	if env["NODE_RANK"].ValueFrom == nil ||
 		!strings.Contains(env["NODE_RANK"].ValueFrom.FieldRef.FieldPath, "job-completion-index") {
 		t.Fatal("NODE_RANK must come from the Job completion index annotation")
+	}
+
+	// User may explicitly override TORCH_NCCL_ASYNC_ERROR_HANDLING.
+	tk.Spec.Env = append(tk.Spec.Env, corev1.EnvVar{Name: "TORCH_NCCL_ASYNC_ERROR_HANDLING", Value: "0"})
+	podOverride := WorkerPodSpec(tk, Round{RunID: 4, Round: 2}, Options{})
+	for _, e := range podOverride.Containers[0].Env {
+		if e.Name == "TORCH_NCCL_ASYNC_ERROR_HANDLING" && e.Value != "0" {
+			t.Fatalf("expected user override TORCH_NCCL_ASYNC_ERROR_HANDLING=0, got %q", e.Value)
+		}
 	}
 }
 
@@ -211,9 +223,9 @@ func TestWorkerAntiAffinityAndExclusion(t *testing.T) {
 
 func TestStorageMounts(t *testing.T) {
 	tk := task(1, 1)
-	tk.Spec.SharedStorage = []trainjobv1alpha1.StorageMount{{ClaimName: "data", MountPath: "/data"}}
-	tk.Spec.PublicData = &trainjobv1alpha1.StorageMount{
-		ClaimName: "pub", MountPath: "/public", ReadOnly: true,
+	tk.Spec.SharedStorage = []trainjobv1alpha1.StorageMount{
+		{ClaimName: "data", MountPath: "/data"},
+		{ClaimName: "pub", MountPath: "/public", ReadOnly: true},
 	}
 	pod := WorkerPodSpec(tk, Round{RunID: 1, Round: 1}, Options{})
 	byPath := map[string]corev1.VolumeMount{}
@@ -400,6 +412,7 @@ func TestWorkspaceLabelsAndInstanceTypePropagation(t *testing.T) {
 	tk := task(2, 4)
 	tk.Labels = map[string]string{
 		"workspace.scclabs.dev/name": wsName,
+		QueueNameLabel:               "gpu-queue",
 		"unrelated.example/key":      "skip",
 	}
 	tk.Annotations = map[string]string{
@@ -407,7 +420,6 @@ func TestWorkspaceLabelsAndInstanceTypePropagation(t *testing.T) {
 		"unrelated.example/ann":                  "skip",
 	}
 	tk.Spec.InstanceTypeRef = instType
-	tk.Spec.QueueName = "gpu-queue"
 
 	round := Round{RunID: 1, Round: 1}
 	rt := TrainingRuntime(tk, round, Options{})
@@ -438,10 +450,13 @@ func TestWorkspaceLabelsAndInstanceTypePropagation(t *testing.T) {
 }
 
 func TestQueueNameLabelTakesPrecedence(t *testing.T) {
-	const queueOndemand = "ondemand"
+	const (
+		queueOndemand = "ondemand"
+		queueDefault  = "default-q"
+	)
 	tk := task(1, 1)
 	tk.Labels = map[string]string{QueueNameLabel: queueOndemand}
-	if got := QueueName(tk, Options{DefaultQueueName: "default-q"}); got != queueOndemand {
+	if got := QueueName(tk, Options{DefaultQueueName: queueDefault}); got != queueOndemand {
 		t.Fatalf("QueueName with label = %q, want %s", got, queueOndemand)
 	}
 	tj := TrainJob(tk, Round{RunID: 1, Round: 1}, Options{})
@@ -449,16 +464,14 @@ func TestQueueNameLabelTakesPrecedence(t *testing.T) {
 		t.Fatalf("TrainJob = labels:%v suspend:%v, want queued on %s", tj.Labels, tj.Spec.Suspend, queueOndemand)
 	}
 
-	// Label wins over deprecated spec.queueName.
-	tk.Spec.QueueName = "legacy-q"
-	if got := QueueName(tk, Options{}); got != queueOndemand {
-		t.Fatalf("QueueName label vs spec = %q, want %s", got, queueOndemand)
-	}
-
-	// Explicit spec.queueName=none still opts out.
-	tk.Spec.QueueName = NoQueue
-	if got := QueueName(tk, Options{DefaultQueueName: "default-q"}); got != "" {
+	// Explicit kueue.x-k8s.io/queue-name=none opts out and does not leak onto runtime/pods.
+	tk.Labels = map[string]string{QueueNameLabel: NoQueue}
+	if got := QueueName(tk, Options{DefaultQueueName: queueDefault}); got != "" {
 		t.Fatalf("QueueName with none = %q, want empty", got)
+	}
+	rtOptOut := TrainingRuntime(tk, Round{RunID: 1, Round: 1}, Options{DefaultQueueName: queueDefault})
+	if _, ok := rtOptOut.Labels[QueueNameLabel]; ok {
+		t.Fatalf("queue-name=none leaked onto TrainingRuntime labels: %+v", rtOptOut.Labels)
 	}
 }
 

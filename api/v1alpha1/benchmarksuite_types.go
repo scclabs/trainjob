@@ -17,7 +17,6 @@ limitations under the License.
 package v1alpha1
 
 import (
-	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 )
@@ -50,14 +49,11 @@ type BenchmarkScaleResult struct {
 }
 
 // BenchmarkSuiteSpec configures a sequential multi-scale cluster benchmark.
+// +kubebuilder:validation:XValidation:rule="has(self.template.image) && size(self.template.image) > 0",message="spec.template.image is required"
 type BenchmarkSuiteSpec struct {
-	// Image is the container image containing the benchmark binary (e.g. nccl-tests).
-	// +kubebuilder:validation:MinLength=1
-	Image string `json:"image"`
-
-	// Command runs on every ladder step; defaults to all_reduce_perf when omitted.
-	// +optional
-	Command []string `json:"command,omitempty"`
+	// Template provides the TrainTaskSpec shared by every ladder step.
+	// Template.Command defaults to nccl-tests all_reduce_perf when omitted.
+	Template TrainTaskSpec `json:"template"`
 
 	// WorkerCounts lists the ordered worker counts to benchmark (e.g. [1, 2, 4]).
 	// +kubebuilder:validation:MinItems=1
@@ -65,58 +61,6 @@ type BenchmarkSuiteSpec struct {
 	// +kubebuilder:validation:items:Minimum=1
 	// +kubebuilder:validation:items:Maximum=256
 	WorkerCounts []int32 `json:"workerCounts"`
-
-	// Resources configures the per-worker compute shape.
-	// +kubebuilder:default={}
-	Resources WorkerResources `json:"resources,omitempty"`
-
-	// GPUType pins workers to nodes exposing this GPU type label value.
-	GPUType string `json:"gpuType,omitempty"`
-
-	// InstanceTypeRef names a cluster-scoped workspace.scclabs.dev/v1alpha1
-	// InstanceType flavor for every benchmark worker. Child TrainTasks resolve
-	// it natively (the flavor wins for resources and gpuType), so Resources and
-	// GPUType may stay empty.
-	// +optional
-	// +kubebuilder:validation:MaxLength=63
-	InstanceTypeRef string `json:"instanceTypeRef,omitempty"`
-
-	// RDMA explicitly overrides automatic RDMA device injection on child TrainTasks.
-	// +optional
-	RDMA *bool `json:"rdma,omitempty"`
-
-	// QueueName specifies the Kueue LocalQueue admitting each ladder step.
-	// +optional
-	QueueName string `json:"queueName,omitempty"`
-
-	// SharedStorage mounts shared PVCs into each benchmark worker.
-	// +optional
-	SharedStorage []StorageMount `json:"sharedStorage,omitempty"`
-
-	// ModelMounts mounts warmed ModelHub caches read-only into each benchmark worker.
-	// +optional
-	ModelMounts []ModelMountSpec `json:"modelMounts,omitempty"`
-
-	// ImagePullSecrets references secrets in the same namespace for pulling
-	// private benchmark images.
-	// +optional
-	ImagePullSecrets []corev1.LocalObjectReference `json:"imagePullSecrets,omitempty"`
-
-	// NodeSelector is merged into each benchmark worker's node selector.
-	// +optional
-	NodeSelector map[string]string `json:"nodeSelector,omitempty"`
-
-	// Tolerations are applied to every benchmark worker pod.
-	// +optional
-	Tolerations []corev1.Toleration `json:"tolerations,omitempty"`
-
-	// Env injects extra environment variables into benchmark workers.
-	// +optional
-	Env []corev1.EnvVar `json:"env,omitempty"`
-
-	// EnvFrom populates environment variables from ConfigMaps or Secrets.
-	// +optional
-	EnvFrom []corev1.EnvFromSource `json:"envFrom,omitempty"`
 
 	// Suspend pauses active benchmark steps.
 	// +optional

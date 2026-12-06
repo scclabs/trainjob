@@ -56,6 +56,8 @@ func testScheme(t *testing.T) *runtime.Scheme {
 	utilruntime.Must(jobsetv1alpha2.AddToScheme(s))
 	s.AddKnownTypeWithName(ModelCacheGVK, &unstructured.Unstructured{})
 	s.AddKnownTypeWithName(ModelCacheGVK.GroupVersion().WithKind("ModelCacheList"), &unstructured.UnstructuredList{})
+	s.AddKnownTypeWithName(NodeReportGVK, &unstructured.Unstructured{})
+	s.AddKnownTypeWithName(NodeReportGVK.GroupVersion().WithKind("NodeReportList"), &unstructured.UnstructuredList{})
 	return s
 }
 
@@ -155,7 +157,6 @@ func task(name string, workers, gpus int32) *trainjobv1alpha1.TrainTask {
 			Workers:        workers,
 			Resources:      trainjobv1alpha1.WorkerResources{GPUsPerWorker: gpus, CPU: "4", Memory: "8Gi"},
 			FaultTolerance: trainjobv1alpha1.FaultTolerance{AutoRestart: true, MaxRestarts: 3},
-			DesiredState:   trainjobv1alpha1.DesiredStateRunning,
 			RunID:          1,
 		},
 		Status: trainjobv1alpha1.TrainTaskStatus{

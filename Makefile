@@ -5,21 +5,14 @@ VERSION ?= 0.1.0
 # YEAR defines the year value used for substituting the YEAR placeholder in the boilerplate header.
 YEAR ?= $(shell date +%Y)
 
-# Get the currently used golang install path (in GOPATH/bin, unless GOBIN is set)
 ifeq (,$(shell go env GOBIN))
 GOBIN=$(shell go env GOPATH)/bin
 else
 GOBIN=$(shell go env GOBIN)
 endif
 
-# CONTAINER_TOOL defines the container tool to be used for building images.
-# Be aware that the target commands are only tested with Docker which is
-# scaffolded by default. However, you might want to replace it to use other
-# tools. (i.e. podman)
 CONTAINER_TOOL ?= docker
 
-# Setting SHELL to bash allows bash commands to be executed by recipes.
-# Options are set to exit when a recipe line exits non-zero or a piped command fails.
 SHELL = /usr/bin/env bash -o pipefail
 .SHELLFLAGS = -ec
 
@@ -27,17 +20,6 @@ SHELL = /usr/bin/env bash -o pipefail
 all: build
 
 ##@ General
-
-# The help target prints out all targets with their descriptions organized
-# beneath their categories. The categories are represented by '##@' and the
-# target descriptions by '##'. The awk command is responsible for reading the
-# entire set of makefiles included in this invocation, looking for lines of the
-# file as xyz: ## something, and then pretty-format the target and help. Then,
-# if there's a line with ##@ something, that gets pretty-printed as a category.
-# More info on the usage of ANSI control characters for terminal formatting:
-# https://en.wikipedia.org/wiki/ANSI_escape_code#SGR_parameters
-# More info on the awk command:
-# http://linuxcommand.org/lc3_adv_awk.php
 
 .PHONY: help
 help: ## Display this help.
@@ -69,16 +51,19 @@ sync-workspace-crd: ## Copy the upstream workspace InstanceType CRD into test/co
 	mkdir -p test/contract/testdata
 	cp "$(WORKSPACE_REPO)/config/crd/bases/workspace.scclabs.dev_instancetypes.yaml" test/contract/testdata/workspace.scclabs.dev_instancetypes.yaml
 
+NODEHEALTH_REPO ?= ../nodehealth
+.PHONY: sync-nodehealth-crd
+sync-nodehealth-crd: ## Copy the upstream nodehealth NodeReport CRD into test/contract/testdata/.
+	mkdir -p test/contract/testdata
+	cp "$(NODEHEALTH_REPO)/config/crd/bases/nodehealth.scclabs.dev_nodereports.yaml" test/contract/testdata/nodehealth.scclabs.dev_nodereports.yaml
+
 CHART_DIR ?= charts/trainjob
-NODEHEALTH_CHART_DIR ?= charts/nodehealth
 CHART_VERSION ?= 0.1.0
 
 .PHONY: helm-lint
-helm-lint: ## Lint and render the Helm charts.
+helm-lint: ## Lint and render the Helm chart.
 	helm lint $(CHART_DIR)
 	helm template trainjob $(CHART_DIR) --namespace trainjob-system >/dev/null
-	helm lint $(NODEHEALTH_CHART_DIR)
-	helm template nodehealth $(NODEHEALTH_CHART_DIR) --namespace nodehealth-system >/dev/null
 
 .PHONY: helm-package
 helm-package: helm-lint ## Package the trainjob chart into dist/.
@@ -89,35 +74,19 @@ helm-package: helm-lint ## Package the trainjob chart into dist/.
 helm-push: helm-package ## Push the packaged trainjob chart to GHCR (oci://ghcr.io/scclabs/charts).
 	helm push dist/trainjob-$(CHART_VERSION).tgz oci://ghcr.io/scclabs/charts
 
-.PHONY: helm-package-nodehealth
-helm-package-nodehealth: helm-lint ## Package the nodehealth chart into dist/.
-	mkdir -p dist
-	helm package $(NODEHEALTH_CHART_DIR) --version $(CHART_VERSION) --app-version $(VERSION) --destination dist
-
-.PHONY: helm-push-nodehealth
-helm-push-nodehealth: helm-package-nodehealth ## Push the packaged nodehealth chart to GHCR (oci://ghcr.io/scclabs/charts).
-	helm push dist/nodehealth-$(CHART_VERSION).tgz oci://ghcr.io/scclabs/charts
-
 .PHONY: vet
 vet: ## Run go vet against code.
 	go vet ./...
 
-# The unit tests run against a fake client: they need no API server and no
-# envtest binaries, so `make test` works anywhere Go does.
 .PHONY: test
 test: manifests generate fmt vet ## Run unit tests.
 	go test ./... -coverprofile cover.out
 
-# Contract tests start a real kube-apiserver and etcd (envtest) to check the
-# shipped CRDs and the rendered Trainer objects against real schemas. They sit
-# behind the "contract" build tag so `make test` stays free of envtest binaries.
 .PHONY: test-contract
 test-contract: manifests setup-envtest ## Run envtest contract tests against a real apiserver.
 	KUBEBUILDER_ASSETS="$$("$(ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)" -p path)" \
 		go test -tags=contract ./test/contract/... -count=1 -v
 
-# Acceptance scenarios from examples/verification against the cluster in KUBECONFIG.
-# Needs a live cluster with the operator installed, so it is not part of CI.
 .PHONY: test-e2e
 test-e2e: ## Run the verification scenarios against the cluster in $$KUBECONFIG.
 	bash test/e2e/verify.sh
@@ -137,19 +106,13 @@ lint-config: golangci-lint ## Verify golangci-lint linter configuration
 ##@ Build
 
 .PHONY: build
-build: manifests generate fmt vet ## Build manager binaries.
+build: manifests generate fmt vet ## Build manager binary.
 	go build -o bin/manager cmd/main.go
-	go build -o bin/nodehealth cmd/nodehealth/main.go
 
 .PHONY: run
 run: manifests generate fmt vet ## Run a controller from your host.
 	go run ./cmd/main.go
 
-# If you wish to build the manager image targeting other platforms you can use the --platform flag.
-# (i.e. docker build --platform linux/arm64). However, you must enable docker buildKit for it.
-# More info: https://docs.docker.com/develop/develop-images/build_enhancements/
-# Override BASE_IMAGE to build from another registry, e.g.
-# make docker-build IMG=<img> BASE_IMAGE=docker.io/library/golang:1.26
 .PHONY: docker-build
 docker-build: ## Build docker image with the manager.
 	$(CONTAINER_TOOL) build $(if $(BASE_IMAGE),--build-arg BASE_IMAGE=$(BASE_IMAGE)) -t ${IMG} .
@@ -158,12 +121,6 @@ docker-build: ## Build docker image with the manager.
 docker-push: ## Push docker image with the manager.
 	$(CONTAINER_TOOL) push ${IMG}
 
-# PLATFORMS defines the target platforms for the manager image be built to provide support to multiple
-# architectures. (i.e. make docker-buildx IMG=myregistry/mypoperator:0.0.1). To use this option you need to:
-# - be able to use docker buildx. More info: https://docs.docker.com/build/buildx/
-# - have enabled BuildKit. More info: https://docs.docker.com/develop/develop-images/build_enhancements/
-# - be able to push the image to your registry (i.e. if you do not set a valid value via IMG=<myregistry/image:<tag>> then the export will fail)
-# To adequately provide solutions that are compatible with multiple platforms, you should consider using this option.
 PLATFORMS ?= linux/arm64,linux/amd64,linux/s390x,linux/ppc64le
 .PHONY: docker-buildx
 docker-buildx: ## Build and push docker image for the manager for cross-platform support
@@ -171,13 +128,6 @@ docker-buildx: ## Build and push docker image for the manager for cross-platform
 	$(CONTAINER_TOOL) buildx use trainjob-builder
 	$(CONTAINER_TOOL) buildx build --push --platform=$(PLATFORMS) $(if $(BASE_IMAGE),--build-arg BASE_IMAGE=$(BASE_IMAGE)) --tag ${IMG} .
 	- $(CONTAINER_TOOL) buildx rm trainjob-builder
-
-.PHONY: docker-buildx-nodehealth
-docker-buildx-nodehealth: ## Build and push cross-platform docker image for nodehealth
-	- $(CONTAINER_TOOL) buildx create --name nodehealth-builder
-	$(CONTAINER_TOOL) buildx use nodehealth-builder
-	$(CONTAINER_TOOL) buildx build --push --platform=$(PLATFORMS) $(if $(BASE_IMAGE),--build-arg BASE_IMAGE=$(BASE_IMAGE)) -f Dockerfile.nodehealth --tag ${IMG} .
-	- $(CONTAINER_TOOL) buildx rm nodehealth-builder
 
 .PHONY: build-installer
 build-installer: manifests generate kustomize ## Generate a consolidated YAML with CRDs and deployment.
@@ -197,7 +147,7 @@ install: manifests kustomize ## Install CRDs into the K8s cluster specified in ~
 	if [ -n "$$out" ]; then echo "$$out" | "$(KUBECTL)" apply -f -; else echo "No CRDs to install; skipping."; fi
 
 .PHONY: uninstall
-uninstall: manifests kustomize ## Uninstall CRDs from the K8s cluster specified in ~/.kube/config. Call with ignore-not-found=true to ignore resource not found errors during deletion.
+uninstall: manifests kustomize ## Uninstall CRDs from the K8s cluster specified in ~/.kube/config.
 	@out="$$( "$(KUSTOMIZE)" build config/crd 2>/dev/null || true )"; \
 	if [ -n "$$out" ]; then echo "$$out" | "$(KUBECTL)" delete --ignore-not-found=$(ignore-not-found) -f -; else echo "No CRDs to delete; skipping."; fi
 
@@ -207,17 +157,15 @@ deploy: manifests kustomize ## Deploy controller to the K8s cluster specified in
 	"$(KUSTOMIZE)" build config/default | "$(KUBECTL)" apply -f -
 
 .PHONY: undeploy
-undeploy: kustomize ## Undeploy controller from the K8s cluster specified in ~/.kube/config. Call with ignore-not-found=true to ignore resource not found errors during deletion.
+undeploy: kustomize ## Undeploy controller from the K8s cluster specified in ~/.kube/config.
 	"$(KUSTOMIZE)" build config/default | "$(KUBECTL)" delete --ignore-not-found=$(ignore-not-found) -f -
 
 ##@ Dependencies
 
-## Location to install dependencies to
 LOCALBIN ?= $(shell pwd)/bin
 $(LOCALBIN):
 	mkdir -p "$(LOCALBIN)"
 
-## Tool Binaries
 KUBECTL ?= kubectl
 KIND ?= kind
 KUSTOMIZE ?= $(LOCALBIN)/kustomize
@@ -225,16 +173,13 @@ CONTROLLER_GEN ?= $(LOCALBIN)/controller-gen
 ENVTEST ?= $(LOCALBIN)/setup-envtest
 GOLANGCI_LINT = $(LOCALBIN)/golangci-lint
 
-## Tool Versions
 KUSTOMIZE_VERSION ?= v5.8.1
 CONTROLLER_TOOLS_VERSION ?= v0.22.0
 
-#ENVTEST_VERSION is the controller-runtime version to use for setup-envtest, derived from go.mod
 ENVTEST_VERSION ?= $(shell v='$(call gomodver,sigs.k8s.io/controller-runtime)'; \
   [ -n "$$v" ] || { echo "Set ENVTEST_VERSION manually (controller-runtime replace has no tag)" >&2; exit 1; }; \
   printf '%s\n' "$$v")
 
-#ENVTEST_K8S_VERSION is the version of Kubernetes to use for setting up ENVTEST binaries (i.e. 1.31)
 ENVTEST_K8S_VERSION ?= $(shell v='$(call gomodver,k8s.io/api)'; \
   [ -n "$$v" ] || { echo "Set ENVTEST_K8S_VERSION manually (k8s.io/api replace has no tag)" >&2; exit 1; }; \
   printf '%s\n' "$$v" | sed -E 's/^v?[0-9]+\.([0-9]+).*/1.\1/')
@@ -273,10 +218,6 @@ $(GOLANGCI_LINT): $(LOCALBIN)
 		mv -f $(LOCALBIN)/golangci-lint-custom $(GOLANGCI_LINT); \
 	} || true
 
-# go-install-tool will 'go install' any package with custom target and name of binary, if it doesn't exist
-# $1 - target path with name of binary
-# $2 - package url which can be installed
-# $3 - specific version of package
 define go-install-tool
 @[ -f "$(1)-$(3)" ] && [ "$$(readlink -- "$(1)" 2>/dev/null)" = "$(1)-$(3)" ] || { \
 set -e; \

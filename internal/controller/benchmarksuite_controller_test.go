@@ -63,9 +63,11 @@ func TestBenchmarkSuiteLadderAndScalingEfficiency(t *testing.T) {
 		Namespace: testNamespace,
 		Labels:    map[string]string{"workspace.scclabs.dev/name": "ws-bench"},
 		Spec: trainjobv1alpha1.BenchmarkSuiteSpec{
-			Image:           suiteImage,
-			WorkerCounts:    []int32{4, 1},
-			InstanceTypeRef: instanceType,
+			Template: trainjobv1alpha1.TrainTaskSpec{
+				Image:           suiteImage,
+				InstanceTypeRef: instanceType,
+			},
+			WorkerCounts: []int32{4, 1},
 		},
 	}
 
@@ -143,9 +145,11 @@ func TestBenchmarkSuiteChildTasksCarryInstanceTypeRef(t *testing.T) {
 		Name:      suiteName,
 		Namespace: testNamespace,
 		Spec: trainjobv1alpha1.BenchmarkSuiteSpec{
-			Image:           suiteImage,
-			WorkerCounts:    []int32{1},
-			InstanceTypeRef: instanceType,
+			Template: trainjobv1alpha1.TrainTaskSpec{
+				Image:           suiteImage,
+				InstanceTypeRef: instanceType,
+			},
+			WorkerCounts: []int32{1},
 		},
 	}
 

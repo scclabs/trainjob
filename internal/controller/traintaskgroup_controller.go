@@ -19,8 +19,6 @@ package controller
 import (
 	"context"
 	"fmt"
-	"maps"
-	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -94,8 +92,6 @@ func (r *TrainTaskGroupReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		existingByName[item.Name] = item
 	}
 
-	// Prune children that are no longer part of the desired trial set (removed
-	// member, renamed member, or shrunk sweep) so they stop consuming quota.
 	desiredNames := make(map[string]struct{}, len(trials))
 	for _, trial := range trials {
 		desiredNames[trial.Name] = struct{}{}
@@ -203,11 +199,12 @@ func (r *TrainTaskGroupReconciler) syncTrialTask(
 	if cur == nil {
 		spec := *trial.Spec.DeepCopy()
 		applyRunControl(&spec, desiredRunning)
+		labels, annotations := render.PropagateChildMetadata(&grp.ObjectMeta, map[string]string{GroupLabel: grp.Name})
 		child := &trainjobv1alpha1.TrainTask{
 			Name:        trial.Name,
 			Namespace:   grp.Namespace,
-			Labels:      childGroupLabels(grp),
-			Annotations: childGroupAnnotations(grp),
+			Labels:      labels,
+			Annotations: annotations,
 			Spec:        spec,
 		}
 		if err := controllerutil.SetControllerReference(grp, child, r.Scheme); err != nil {
@@ -293,39 +290,7 @@ func equalGroupStatus(a, b *trainjobv1alpha1.TrainTaskGroupStatus) bool {
 }
 
 func applyRunControl(spec *trainjobv1alpha1.TrainTaskSpec, run bool) {
-	if run {
-		spec.DesiredState = trainjobv1alpha1.DesiredStateRunning
-		spec.Suspend = false
-		return
-	}
-	spec.DesiredState = trainjobv1alpha1.DesiredStateStopped
-	spec.Suspend = true
-}
-
-func childGroupLabels(grp *trainjobv1alpha1.TrainTaskGroup) map[string]string {
-	out := map[string]string{GroupLabel: grp.Name}
-	for k, v := range grp.Labels {
-		if strings.HasPrefix(k, render.WorkspaceLabelPrefix) || strings.HasPrefix(k, render.KueuePrefix) {
-			out[k] = v
-		}
-	}
-	return out
-}
-
-func childGroupAnnotations(grp *trainjobv1alpha1.TrainTaskGroup) map[string]string {
-	if len(grp.Annotations) == 0 {
-		return nil
-	}
-	out := map[string]string{}
-	for k, v := range grp.Annotations {
-		if strings.HasPrefix(k, render.KueuePrefix) {
-			out[k] = v
-		}
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return maps.Clone(out)
+	spec.Suspend = !run
 }
 
 // SetupWithManager registers the TrainTaskGroup controller.

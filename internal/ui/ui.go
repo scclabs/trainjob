@@ -15,11 +15,7 @@ limitations under the License.
 */
 
 // Package ui serves the read-only TrainJob dashboard: a table of TrainTasks
-// with phase, run/restart counters, worker placement and metered time.
-//
-// It is deliberately read-only. Every action (create, stop, continue, re-run)
-// goes through the Kubernetes API against the TrainTask resource, so the
-// dashboard never becomes a second source of truth.
+// with phase, run/restart counters, worker placement and live metered time.
 package ui
 
 import (
@@ -43,8 +39,19 @@ import (
 //go:embed static
 var static embed.FS
 
-// Handler returns the dashboard mux.
+// Config customizes dashboard rendering options.
+type Config struct {
+	DefaultQueueName string
+	Now              func() time.Time
+}
+
+// Handler returns the dashboard mux with default config.
 func Handler(c client.Reader) http.Handler {
+	return HandlerWithConfig(c, Config{})
+}
+
+// HandlerWithConfig returns the dashboard mux honouring operator-wide defaults.
+func HandlerWithConfig(c client.Reader, cfg Config) http.Handler {
 	mux := http.NewServeMux()
 
 	content, err := fs.Sub(static, "static")
@@ -57,17 +64,17 @@ func Handler(c client.Reader) http.Handler {
 		_, _ = w.Write([]byte("ok"))
 	})
 	mux.HandleFunc("/api/tasks", func(w http.ResponseWriter, r *http.Request) {
-		writeTasks(w, r, c)
+		writeTasks(w, r, c, cfg)
 	})
 	return mux
 }
 
-// Server is a manager.Runnable that serves the dashboard on a plain HTTP
-// listener; the ingress normally terminates TLS in front of it.
+// Server is a manager.Runnable that serves the dashboard on a plain HTTP listener.
 type Server struct {
-	Addr   string
-	Reader client.Reader
-	Log    logr.Logger
+	Addr             string
+	Reader           client.Reader
+	DefaultQueueName string
+	Log              logr.Logger
 }
 
 // NeedLeaderElection reports false: every replica may serve the read-only view.
@@ -77,7 +84,7 @@ func (*Server) NeedLeaderElection() bool { return false }
 func (s *Server) Start(ctx context.Context) error {
 	srv := &http.Server{
 		Addr:              s.Addr,
-		Handler:           Handler(s.Reader),
+		Handler:           HandlerWithConfig(s.Reader, Config{DefaultQueueName: s.DefaultQueueName}),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	errCh := make(chan error, 1)
@@ -86,7 +93,7 @@ func (s *Server) Start(ctx context.Context) error {
 			errCh <- err
 		}
 	}()
-	s.Log.Info("dashboard listening", "addr", s.Addr)
+	s.Log.Info("Dashboard server listening", "addr", s.Addr)
 
 	select {
 	case <-ctx.Done():
@@ -104,7 +111,7 @@ type taskView struct {
 	Phase             string   `json:"phase"`
 	Reason            string   `json:"reason,omitempty"`
 	Message           string   `json:"message"`
-	DesiredState      string   `json:"desiredState,omitempty"`
+	Suspend           bool     `json:"suspend,omitempty"`
 	QueueName         string   `json:"queueName,omitempty"`
 	RunID             int32    `json:"runId"`
 	Round             int32    `json:"round"`
@@ -131,12 +138,17 @@ type taskView struct {
 	LastSegmentEnd    string   `json:"lastSegmentEndReason,omitempty"`
 }
 
-func writeTasks(w http.ResponseWriter, r *http.Request, c client.Reader) {
+func writeTasks(w http.ResponseWriter, r *http.Request, c client.Reader, cfg Config) {
 	var list trainjobv1alpha1.TrainTaskList
 	if err := c.List(r.Context(), &list); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	now := time.Now()
+	if cfg.Now != nil {
+		now = cfg.Now()
+	}
+	renderOpts := render.Options{DefaultQueueName: cfg.DefaultQueueName}
 	views := make([]taskView, 0, len(list.Items))
 	for i := range list.Items {
 		t := &list.Items[i]
@@ -158,14 +170,15 @@ func writeTasks(w http.ResponseWriter, r *http.Request, c client.Reader) {
 		if t.Status.GPUType != "" || t.Status.Resources != nil {
 			gpuType = t.Status.GPUType
 		}
-		queueName := render.QueueName(t, render.Options{})
+		meteredSec, meteredGPUSec := t.Status.LiveMeteredTotals(now)
+		queueName := render.QueueName(t, renderOpts)
 		v := taskView{
 			Name:              t.Name,
 			Namespace:         t.Namespace,
 			Phase:             string(t.Status.Phase),
 			Reason:            t.Status.Reason,
 			Message:           t.Status.Message,
-			DesiredState:      string(t.Spec.DesiredState),
+			Suspend:           t.Spec.Suspend,
 			QueueName:         queueName,
 			RunID:             t.Spec.RunID,
 			Round:             t.Status.Round,
@@ -181,8 +194,8 @@ func writeTasks(w http.ResponseWriter, r *http.Request, c client.Reader) {
 			GPUsPerWorker:     gpusPerWorker,
 			GPUType:           gpuType,
 			Image:             t.Spec.Image,
-			MeteredSeconds:    t.Status.MeteredSeconds,
-			MeteredGPUSeconds: t.Status.MeteredGPUSeconds,
+			MeteredSeconds:    meteredSec,
+			MeteredGPUSeconds: meteredGPUSec,
 			Nodes:             nodes,
 			ExcludedNodes:     t.Status.ExcludedNodes,
 			CreatedAt:         t.CreationTimestamp.UTC().Format(time.RFC3339),
@@ -206,7 +219,7 @@ func writeTasks(w http.ResponseWriter, r *http.Request, c client.Reader) {
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
 	_ = enc.Encode(map[string]any{
-		"generatedAt": time.Now().UTC().Format(time.RFC3339),
+		"generatedAt": now.UTC().Format(time.RFC3339),
 		"tasks":       views,
 	})
 }

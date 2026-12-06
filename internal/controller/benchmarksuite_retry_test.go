@@ -55,7 +55,7 @@ func TestBenchmarkSuiteRetriesFailedStepOnResume(t *testing.T) {
 	suite := &trainjobv1alpha1.BenchmarkSuite{
 		Name: name, Namespace: testNamespace,
 		Spec: trainjobv1alpha1.BenchmarkSuiteSpec{
-			Image:        suiteImage,
+			Template:     trainjobv1alpha1.TrainTaskSpec{Image: suiteImage},
 			WorkerCounts: []int32{1},
 		},
 	}
@@ -114,7 +114,7 @@ func TestBenchmarkSuiteRetriesFailedRungInPlace(t *testing.T) {
 	suite := &trainjobv1alpha1.BenchmarkSuite{
 		Name: name, Namespace: testNamespace,
 		Spec: trainjobv1alpha1.BenchmarkSuiteSpec{
-			Image:        suiteImage,
+			Template:     trainjobv1alpha1.TrainTaskSpec{Image: suiteImage},
 			WorkerCounts: []int32{1, 4},
 		},
 	}

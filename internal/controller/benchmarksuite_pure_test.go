@@ -152,16 +152,18 @@ func TestBuildStepTrainTask(t *testing.T) {
 		Labels:      map[string]string{testWorkspaceLabel: "ws-1", "team": "infra", "kueue.x-k8s.io/queue-name": testQueueName},
 		Annotations: map[string]string{testPriorityKey: testPriorityHigh, testNoteKey: "drop-me"},
 		Spec: trainjobv1alpha1.BenchmarkSuiteSpec{
-			Image:            "ghcr.io/scclabs/nccl-bench:v1",
-			Command:          []string{testBenchCommand},
-			InstanceTypeRef:  testInstanceType,
-			ImagePullSecrets: []corev1.LocalObjectReference{{Name: "regcred"}},
-			NodeSelector:     map[string]string{"pool": "bench-pool"},
-			Tolerations:      []corev1.Toleration{{Key: "dedicated", Operator: corev1.TolerationOpExists}},
-			ModelMounts:      []trainjobv1alpha1.ModelMountSpec{{ModelCache: "qwen-7b"}},
-			QueueName:        testQueueName,
-			Env:              []corev1.EnvVar{{Name: "NCCL_DEBUG", Value: "INFO"}},
-			EnvFrom:          []corev1.EnvFromSource{{ConfigMapRef: &corev1.ConfigMapEnvSource{Name: "bench-env"}}},
+			Template: trainjobv1alpha1.TrainTaskSpec{
+				Image:            "ghcr.io/scclabs/nccl-bench:v1",
+				Command:          []string{testBenchCommand},
+				InstanceTypeRef:  testInstanceType,
+				ImagePullSecrets: []corev1.LocalObjectReference{{Name: "regcred"}},
+				NodeSelector:     map[string]string{"pool": "bench-pool"},
+				Tolerations:      []corev1.Toleration{{Key: "dedicated", Operator: corev1.TolerationOpExists}},
+				ModelMounts:      []trainjobv1alpha1.ModelMountSpec{{ModelCache: "qwen-7b"}},
+				Env:              []corev1.EnvVar{{Name: "NCCL_DEBUG", Value: "INFO"}},
+				EnvFrom:          []corev1.EnvFromSource{{ConfigMapRef: &corev1.ConfigMapEnvSource{Name: "bench-env"}}},
+			},
+			WorkerCounts: []int32{4},
 		},
 	}
 	const taskName = "nccl-w4"
@@ -185,7 +187,7 @@ func TestBuildStepTrainTask(t *testing.T) {
 	if _, ok := task.Annotations[testNoteKey]; ok {
 		t.Fatalf("non-kueue annotation leaked into child: %+v", task.Annotations)
 	}
-	if task.Spec.Workers != 4 || task.Spec.Image != suite.Spec.Image || task.Spec.InstanceTypeRef != testInstanceType {
+	if task.Spec.Workers != 4 || task.Spec.Image != suite.Spec.Template.Image || task.Spec.InstanceTypeRef != testInstanceType {
 		t.Fatalf("spec not copied: %+v", task.Spec)
 	}
 	if task.Spec.TTLSecondsAfterFinished == nil || *task.Spec.TTLSecondsAfterFinished <= 0 {
@@ -208,8 +210,8 @@ func TestBuildStepTrainTask(t *testing.T) {
 	}
 
 	// Slices must be cloned, not aliased to the suite spec.
-	suite.Spec.Command[0] = "mutated"
-	suite.Spec.Env[0].Value = "mutated"
+	suite.Spec.Template.Command[0] = "mutated"
+	suite.Spec.Template.Env[0].Value = "mutated"
 	if task.Spec.Command[0] != testBenchCommand || task.Spec.Env[0].Value != "INFO" {
 		t.Fatalf("child spec aliases suite slices: %+v", task.Spec)
 	}
@@ -218,7 +220,10 @@ func TestBuildStepTrainTask(t *testing.T) {
 func TestBuildStepTrainTaskDefaultCommand(t *testing.T) {
 	suite := &trainjobv1alpha1.BenchmarkSuite{
 		Name: testSuiteName, Namespace: testNamespace,
-		Spec: trainjobv1alpha1.BenchmarkSuiteSpec{Image: "img", WorkerCounts: []int32{1}},
+		Spec: trainjobv1alpha1.BenchmarkSuiteSpec{
+			Template:     trainjobv1alpha1.TrainTaskSpec{Image: "img"},
+			WorkerCounts: []int32{1},
+		},
 	}
 	task := buildStepTrainTask(suite, 1, "nccl-w1")
 	if !slices.Equal(task.Spec.Command, benchmark.DefaultCommand()) {

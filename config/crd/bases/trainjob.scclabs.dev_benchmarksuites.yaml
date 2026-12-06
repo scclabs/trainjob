@@ -54,386 +54,511 @@ spec:
             description: BenchmarkSuiteSpec configures a sequential multi-scale cluster
               benchmark.
             properties:
-              command:
-                description: Command runs on every ladder step; defaults to all_reduce_perf
-                  when omitted.
-                items:
-                  type: string
-                type: array
-              env:
-                description: Env injects extra environment variables into benchmark
-                  workers.
-                items:
-                  description: EnvVar represents an environment variable present in
-                    a Container.
-                  properties:
-                    name:
-                      description: |-
-                        Name of the environment variable.
-                        May consist of any printable ASCII characters except '='.
-                      type: string
-                    value:
-                      description: |-
-                        Variable references $(VAR_NAME) are expanded
-                        using the previously defined environment variables in the container and
-                        any service environment variables. If a variable cannot be resolved,
-                        the reference in the input string will be unchanged. Double $$ are reduced
-                        to a single $, which allows for escaping the $(VAR_NAME) syntax: i.e.
-                        "$$(VAR_NAME)" will produce the string literal "$(VAR_NAME)".
-                        Escaped references will never be expanded, regardless of whether the variable
-                        exists or not.
-                        Defaults to "".
-                      type: string
-                    valueFrom:
-                      description: Source for the environment variable's value. Cannot
-                        be used if value is not empty.
-                      properties:
-                        configMapKeyRef:
-                          description: Selects a key of a ConfigMap.
-                          properties:
-                            key:
-                              description: |-
-                                The key to select from the ConfigMap's Data field.
-                                Keys in the BinaryData field are not currently propagated to container env vars.
-                              type: string
-                            name:
-                              default: ""
-                              description: |-
-                                Name of the referent.
-                                This field is effectively required, but due to backwards compatibility is
-                                allowed to be empty. Instances of this type with an empty value here are
-                                almost certainly wrong.
-                                More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
-                              type: string
-                            optional:
-                              description: Specify whether the ConfigMap or its key
-                                must be defined
-                              type: boolean
-                          required:
-                          - key
-                          type: object
-                          x-kubernetes-map-type: atomic
-                        fieldRef:
-                          description: |-
-                            Selects a field of the pod: supports metadata.name, metadata.namespace, `metadata.labels['<KEY>']`, `metadata.annotations['<KEY>']`,
-                            spec.nodeName, spec.serviceAccountName, status.hostIP, status.podIP, status.podIPs.
-                          properties:
-                            apiVersion:
-                              description: Version of the schema the FieldPath is
-                                written in terms of, defaults to "v1".
-                              type: string
-                            fieldPath:
-                              description: Path of the field to select in the specified
-                                API version.
-                              type: string
-                          required:
-                          - fieldPath
-                          type: object
-                          x-kubernetes-map-type: atomic
-                        fileKeyRef:
-                          description: |-
-                            FileKeyRef selects a key of the env file.
-                            Requires the EnvFiles feature gate to be enabled.
-                          properties:
-                            key:
-                              description: |-
-                                The key within the env file. An invalid key will prevent the pod from starting.
-                                The keys defined within a source may consist of any printable ASCII characters except '='.
-                                During Alpha stage of the EnvFiles feature gate, the key size is limited to 128 characters.
-                              type: string
-                            optional:
-                              default: false
-                              description: |-
-                                Specify whether the file or its key must be defined. If the file or key
-                                does not exist, then the env var is not published.
-                                If optional is set to true and the specified key does not exist,
-                                the environment variable will not be set in the Pod's containers.
-
-                                If optional is set to false and the specified key does not exist,
-                                an error will be returned during Pod creation.
-                              type: boolean
-                            path:
-                              description: |-
-                                The path within the volume from which to select the file.
-                                Must be relative and may not contain the '..' path or start with '..'.
-                              type: string
-                            volumeName:
-                              description: The name of the volume mount containing
-                                the env file.
-                              type: string
-                          required:
-                          - key
-                          - path
-                          - volumeName
-                          type: object
-                          x-kubernetes-map-type: atomic
-                        resourceFieldRef:
-                          description: |-
-                            Selects a resource of the container: only resources limits and requests
-                            (limits.cpu, limits.memory, limits.ephemeral-storage, requests.cpu, requests.memory and requests.ephemeral-storage) are currently supported.
-                          properties:
-                            containerName:
-                              description: 'Container name: required for volumes,
-                                optional for env vars'
-                              type: string
-                            divisor:
-                              anyOf:
-                              - type: integer
-                              - type: string
-                              description: Specifies the output format of the exposed
-                                resources, defaults to "1"
-                              pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
-                              x-kubernetes-int-or-string: true
-                            resource:
-                              description: 'Required: resource to select'
-                              type: string
-                          required:
-                          - resource
-                          type: object
-                          x-kubernetes-map-type: atomic
-                        secretKeyRef:
-                          description: Selects a key of a secret in the pod's namespace
-                          properties:
-                            key:
-                              description: The key of the secret to select from.  Must
-                                be a valid secret key.
-                              type: string
-                            name:
-                              default: ""
-                              description: |-
-                                Name of the referent.
-                                This field is effectively required, but due to backwards compatibility is
-                                allowed to be empty. Instances of this type with an empty value here are
-                                almost certainly wrong.
-                                More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
-                              type: string
-                            optional:
-                              description: Specify whether the Secret or its key must
-                                be defined
-                              type: boolean
-                          required:
-                          - key
-                          type: object
-                          x-kubernetes-map-type: atomic
-                      type: object
-                  required:
-                  - name
-                  type: object
-                type: array
-              envFrom:
-                description: EnvFrom populates environment variables from ConfigMaps
-                  or Secrets.
-                items:
-                  description: EnvFromSource represents the source of a set of ConfigMaps
-                    or Secrets
-                  properties:
-                    configMapRef:
-                      description: The ConfigMap to select from
-                      properties:
-                        name:
-                          default: ""
-                          description: |-
-                            Name of the referent.
-                            This field is effectively required, but due to backwards compatibility is
-                            allowed to be empty. Instances of this type with an empty value here are
-                            almost certainly wrong.
-                            More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
-                          type: string
-                        optional:
-                          description: Specify whether the ConfigMap must be defined
-                          type: boolean
-                      type: object
-                      x-kubernetes-map-type: atomic
-                    prefix:
-                      description: |-
-                        Optional text to prepend to the name of each environment variable.
-                        May consist of any printable ASCII characters except '='.
-                      type: string
-                    secretRef:
-                      description: The Secret to select from
-                      properties:
-                        name:
-                          default: ""
-                          description: |-
-                            Name of the referent.
-                            This field is effectively required, but due to backwards compatibility is
-                            allowed to be empty. Instances of this type with an empty value here are
-                            almost certainly wrong.
-                            More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
-                          type: string
-                        optional:
-                          description: Specify whether the Secret must be defined
-                          type: boolean
-                      type: object
-                      x-kubernetes-map-type: atomic
-                  type: object
-                type: array
-              gpuType:
-                description: GPUType pins workers to nodes exposing this GPU type
-                  label value.
-                type: string
-              image:
-                description: Image is the container image containing the benchmark
-                  binary (e.g. nccl-tests).
-                minLength: 1
-                type: string
-              imagePullSecrets:
-                description: |-
-                  ImagePullSecrets references secrets in the same namespace for pulling
-                  private benchmark images.
-                items:
-                  description: |-
-                    LocalObjectReference contains enough information to let you locate the
-                    referenced object inside the same namespace.
-                  properties:
-                    name:
-                      default: ""
-                      description: |-
-                        Name of the referent.
-                        This field is effectively required, but due to backwards compatibility is
-                        allowed to be empty. Instances of this type with an empty value here are
-                        almost certainly wrong.
-                        More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
-                      type: string
-                  type: object
-                  x-kubernetes-map-type: atomic
-                type: array
-              instanceTypeRef:
-                description: |-
-                  InstanceTypeRef names a cluster-scoped workspace.scclabs.dev/v1alpha1
-                  InstanceType flavor for every benchmark worker. Child TrainTasks resolve
-                  it natively (the flavor wins for resources and gpuType), so Resources and
-                  GPUType may stay empty.
-                maxLength: 63
-                type: string
-              modelMounts:
-                description: ModelMounts mounts warmed ModelHub caches read-only into
-                  each benchmark worker.
-                items:
-                  description: ModelMountSpec references a warmed ModelHub cache to
-                    mount read-only.
-                  properties:
-                    modelCache:
-                      description: ModelCache is the ModelCache name to mount.
-                      minLength: 1
-                      type: string
-                    mountPath:
-                      description: MountPath is where the cache is mounted; defaults
-                        to /models/<modelCache>.
-                      pattern: ^/[^ ]*$
-                      type: string
-                    namespace:
-                      description: Namespace of the ModelCache; defaults to the TrainTask
-                        namespace.
-                      type: string
-                  required:
-                  - modelCache
-                  type: object
-                type: array
-              nodeSelector:
-                additionalProperties:
-                  type: string
-                description: NodeSelector is merged into each benchmark worker's node
-                  selector.
-                type: object
-              queueName:
-                description: QueueName specifies the Kueue LocalQueue admitting each
-                  ladder step.
-                type: string
-              rdma:
-                description: RDMA explicitly overrides automatic RDMA device injection
-                  on child TrainTasks.
-                type: boolean
-              resources:
-                default: {}
-                description: Resources configures the per-worker compute shape.
-                properties:
-                  cpu:
-                    default: "8"
-                    description: CPU is the CPU request/limit per worker, e.g. "16".
-                    type: string
-                  gpusPerWorker:
-                    default: 1
-                    description: GPUsPerWorker is the number of GPUs attached to every
-                      worker.
-                    format: int32
-                    minimum: 0
-                    type: integer
-                  memory:
-                    default: 32Gi
-                    description: Memory is the memory request/limit per worker, e.g.
-                      "64Gi".
-                    type: string
-                type: object
-              sharedStorage:
-                description: SharedStorage mounts shared PVCs into each benchmark
-                  worker.
-                items:
-                  description: StorageMount mounts a PVC into every worker.
-                  properties:
-                    claimName:
-                      description: ClaimName is the PVC to mount.
-                      minLength: 1
-                      type: string
-                    mountPath:
-                      description: MountPath must be an absolute path.
-                      pattern: ^/[^ ]*$
-                      type: string
-                    readOnly:
-                      default: false
-                      description: ReadOnly mounts the volume read-only.
-                      type: boolean
-                    subPath:
-                      description: SubPath is an optional sub-directory of the volume.
-                      type: string
-                  required:
-                  - claimName
-                  - mountPath
-                  type: object
-                type: array
               suspend:
                 description: Suspend pauses active benchmark steps.
                 type: boolean
-              tolerations:
-                description: Tolerations are applied to every benchmark worker pod.
-                items:
-                  description: |-
-                    The pod this Toleration is attached to tolerates any taint that matches
-                    the triple <key,value,effect> using the matching operator <operator>.
-                  properties:
-                    effect:
-                      description: |-
-                        Effect indicates the taint effect to match. Empty means match all taint effects.
-                        When specified, allowed values are NoSchedule, PreferNoSchedule and NoExecute.
+              template:
+                description: |-
+                  Template provides the TrainTaskSpec shared by every ladder step.
+                  Template.Command defaults to nccl-tests all_reduce_perf when omitted.
+                properties:
+                  command:
+                    description: |-
+                      Command is the startup command. The lines are joined and run by the
+                      image's POSIX shell (`/bin/sh -c`), which re-executes it under `bash -lc`
+                      when the image provides bash. Exit code 0 means success, anything else
+                      means failure. Required on TrainTask; defaults to all_reduce_perf when
+                      omitted in BenchmarkSuite.spec.template.
+                    items:
                       type: string
-                    key:
+                    maxItems: 64
+                    minItems: 1
+                    type: array
+                  description:
+                    description: Description is a free-form note, at most 200 characters.
+                    maxLength: 200
+                    type: string
+                  env:
+                    description: |-
+                      Env is injected into every worker pod as-is, including credentials, so do
+                      not place plaintext secrets in this user-readable field.
+                    items:
+                      description: EnvVar represents an environment variable present
+                        in a Container.
+                      properties:
+                        name:
+                          description: |-
+                            Name of the environment variable.
+                            May consist of any printable ASCII characters except '='.
+                          type: string
+                        value:
+                          description: |-
+                            Variable references $(VAR_NAME) are expanded
+                            using the previously defined environment variables in the container and
+                            any service environment variables. If a variable cannot be resolved,
+                            the reference in the input string will be unchanged. Double $$ are reduced
+                            to a single $, which allows for escaping the $(VAR_NAME) syntax: i.e.
+                            "$$(VAR_NAME)" will produce the string literal "$(VAR_NAME)".
+                            Escaped references will never be expanded, regardless of whether the variable
+                            exists or not.
+                            Defaults to "".
+                          type: string
+                        valueFrom:
+                          description: Source for the environment variable's value.
+                            Cannot be used if value is not empty.
+                          properties:
+                            configMapKeyRef:
+                              description: Selects a key of a ConfigMap.
+                              properties:
+                                key:
+                                  description: |-
+                                    The key to select from the ConfigMap's Data field.
+                                    Keys in the BinaryData field are not currently propagated to container env vars.
+                                  type: string
+                                name:
+                                  default: ""
+                                  description: |-
+                                    Name of the referent.
+                                    This field is effectively required, but due to backwards compatibility is
+                                    allowed to be empty. Instances of this type with an empty value here are
+                                    almost certainly wrong.
+                                    More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                                  type: string
+                                optional:
+                                  description: Specify whether the ConfigMap or its
+                                    key must be defined
+                                  type: boolean
+                              required:
+                              - key
+                              type: object
+                              x-kubernetes-map-type: atomic
+                            fieldRef:
+                              description: |-
+                                Selects a field of the pod: supports metadata.name, metadata.namespace, `metadata.labels['<KEY>']`, `metadata.annotations['<KEY>']`,
+                                spec.nodeName, spec.serviceAccountName, status.hostIP, status.podIP, status.podIPs.
+                              properties:
+                                apiVersion:
+                                  description: Version of the schema the FieldPath
+                                    is written in terms of, defaults to "v1".
+                                  type: string
+                                fieldPath:
+                                  description: Path of the field to select in the
+                                    specified API version.
+                                  type: string
+                              required:
+                              - fieldPath
+                              type: object
+                              x-kubernetes-map-type: atomic
+                            fileKeyRef:
+                              description: |-
+                                FileKeyRef selects a key of the env file.
+                                Requires the EnvFiles feature gate to be enabled.
+                              properties:
+                                key:
+                                  description: |-
+                                    The key within the env file. An invalid key will prevent the pod from starting.
+                                    The keys defined within a source may consist of any printable ASCII characters except '='.
+                                    During Alpha stage of the EnvFiles feature gate, the key size is limited to 128 characters.
+                                  type: string
+                                optional:
+                                  default: false
+                                  description: |-
+                                    Specify whether the file or its key must be defined. If the file or key
+                                    does not exist, then the env var is not published.
+                                    If optional is set to true and the specified key does not exist,
+                                    the environment variable will not be set in the Pod's containers.
+
+                                    If optional is set to false and the specified key does not exist,
+                                    an error will be returned during Pod creation.
+                                  type: boolean
+                                path:
+                                  description: |-
+                                    The path within the volume from which to select the file.
+                                    Must be relative and may not contain the '..' path or start with '..'.
+                                  type: string
+                                volumeName:
+                                  description: The name of the volume mount containing
+                                    the env file.
+                                  type: string
+                              required:
+                              - key
+                              - path
+                              - volumeName
+                              type: object
+                              x-kubernetes-map-type: atomic
+                            resourceFieldRef:
+                              description: |-
+                                Selects a resource of the container: only resources limits and requests
+                                (limits.cpu, limits.memory, limits.ephemeral-storage, requests.cpu, requests.memory and requests.ephemeral-storage) are currently supported.
+                              properties:
+                                containerName:
+                                  description: 'Container name: required for volumes,
+                                    optional for env vars'
+                                  type: string
+                                divisor:
+                                  anyOf:
+                                  - type: integer
+                                  - type: string
+                                  description: Specifies the output format of the
+                                    exposed resources, defaults to "1"
+                                  pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                  x-kubernetes-int-or-string: true
+                                resource:
+                                  description: 'Required: resource to select'
+                                  type: string
+                              required:
+                              - resource
+                              type: object
+                              x-kubernetes-map-type: atomic
+                            secretKeyRef:
+                              description: Selects a key of a secret in the pod's
+                                namespace
+                              properties:
+                                key:
+                                  description: The key of the secret to select from.  Must
+                                    be a valid secret key.
+                                  type: string
+                                name:
+                                  default: ""
+                                  description: |-
+                                    Name of the referent.
+                                    This field is effectively required, but due to backwards compatibility is
+                                    allowed to be empty. Instances of this type with an empty value here are
+                                    almost certainly wrong.
+                                    More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                                  type: string
+                                optional:
+                                  description: Specify whether the Secret or its key
+                                    must be defined
+                                  type: boolean
+                              required:
+                              - key
+                              type: object
+                              x-kubernetes-map-type: atomic
+                          type: object
+                      required:
+                      - name
+                      type: object
+                    maxItems: 256
+                    type: array
+                  envFrom:
+                    description: EnvFrom populates environment variables from ConfigMaps
+                      or Secrets.
+                    items:
+                      description: EnvFromSource represents the source of a set of
+                        ConfigMaps or Secrets
+                      properties:
+                        configMapRef:
+                          description: The ConfigMap to select from
+                          properties:
+                            name:
+                              default: ""
+                              description: |-
+                                Name of the referent.
+                                This field is effectively required, but due to backwards compatibility is
+                                allowed to be empty. Instances of this type with an empty value here are
+                                almost certainly wrong.
+                                More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                              type: string
+                            optional:
+                              description: Specify whether the ConfigMap must be defined
+                              type: boolean
+                          type: object
+                          x-kubernetes-map-type: atomic
+                        prefix:
+                          description: |-
+                            Optional text to prepend to the name of each environment variable.
+                            May consist of any printable ASCII characters except '='.
+                          type: string
+                        secretRef:
+                          description: The Secret to select from
+                          properties:
+                            name:
+                              default: ""
+                              description: |-
+                                Name of the referent.
+                                This field is effectively required, but due to backwards compatibility is
+                                allowed to be empty. Instances of this type with an empty value here are
+                                almost certainly wrong.
+                                More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                              type: string
+                            optional:
+                              description: Specify whether the Secret must be defined
+                              type: boolean
+                          type: object
+                          x-kubernetes-map-type: atomic
+                      type: object
+                    maxItems: 64
+                    type: array
+                  faultTolerance:
+                    default: {}
+                    description: FaultTolerance configures automatic restarts and
+                      runtime limits.
+                    properties:
+                      autoRestart:
+                        default: true
+                        description: |-
+                          AutoRestart restarts the task after process failures, startup check failures
+                          and node failures.
+                        type: boolean
+                      maxNodeFailures:
+                        default: 20
+                        description: |-
+                          MaxNodeFailures is the infrastructure node-failure restart budget
+                          (default 20). Node failures do not consume the user restart budget.
+                        format: int32
+                        maximum: 1000
+                        minimum: 0
+                        type: integer
+                      maxPreemptions:
+                        default: 40
+                        description: |-
+                          MaxPreemptions is the platform-side re-queue budget consumed by preemptions
+                          (default 40).
+                        format: int32
+                        maximum: 1000
+                        minimum: 0
+                        type: integer
+                      maxRestarts:
+                        default: 10
+                        description: |-
+                          MaxRestarts bounds failure-class automatic restarts (0-100, default 10).
+                          Preemptions do not consume this budget.
+                        format: int32
+                        maximum: 100
+                        minimum: 0
+                        type: integer
+                      maxRuntimeSeconds:
+                        default: 604800
+                        description: |-
+                          MaxRuntimeSeconds bounds the accumulated metered time of one run
+                          (1-720 hours, default 168h).
+                        format: int64
+                        maximum: 2592000
+                        minimum: 60
+                        type: integer
+                      queueTimeoutSeconds:
+                        default: 86400
+                        description: QueueTimeoutSeconds bounds a single wait in the
+                          queue (default 24h).
+                        format: int64
+                        minimum: 60
+                        type: integer
+                    type: object
+                  gpuType:
+                    description: |-
+                      GPUType pins workers to nodes exposing this GPU type, matched against the
+                      type label configured with --gpu-node-label (e.g. a100, h100).
+                    type: string
+                  image:
+                    description: |-
+                      Image is the training container image (required on TrainTask; optional on
+                      templates when overridden by members).
+                    minLength: 1
+                    type: string
+                  imagePullSecrets:
+                    description: |-
+                      ImagePullSecrets references secrets in the same namespace for pulling
+                      private training images.
+                    items:
                       description: |-
-                        Key is the taint key that the toleration applies to. Empty means match all taint keys.
-                        If the key is empty, operator must be Exists; this combination means to match all values and all keys.
+                        LocalObjectReference contains enough information to let you locate the
+                        referenced object inside the same namespace.
+                      properties:
+                        name:
+                          default: ""
+                          description: |-
+                            Name of the referent.
+                            This field is effectively required, but due to backwards compatibility is
+                            allowed to be empty. Instances of this type with an empty value here are
+                            almost certainly wrong.
+                            More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                          type: string
+                      type: object
+                      x-kubernetes-map-type: atomic
+                    maxItems: 16
+                    type: array
+                  instanceTypeRef:
+                    description: |-
+                      InstanceTypeRef names a cluster-scoped workspace.scclabs.dev/v1alpha1
+                      InstanceType flavor. The operator resolves it in memory without mutating
+                      spec, and records the resolved flavor and effective shape in status.
+                    maxLength: 63
+                    type: string
+                  masterPort:
+                    description: MasterPort overrides the rendezvous port injected
+                      as MASTER_PORT (default 29500).
+                    format: int32
+                    maximum: 65535
+                    minimum: 1024
+                    type: integer
+                  modelMounts:
+                    description: ModelMounts mounts warmed ModelHub caches read-only
+                      into every worker.
+                    items:
+                      description: ModelMountSpec references a warmed ModelHub cache
+                        to mount read-only.
+                      properties:
+                        modelCache:
+                          description: ModelCache is the ModelCache name to mount.
+                          minLength: 1
+                          type: string
+                        mountPath:
+                          description: MountPath is where the cache is mounted; defaults
+                            to /models/<modelCache>.
+                          pattern: ^/[^ ]*$
+                          type: string
+                        namespace:
+                          description: Namespace of the ModelCache; defaults to the
+                            TrainTask namespace.
+                          type: string
+                      required:
+                      - modelCache
+                      type: object
+                    maxItems: 32
+                    type: array
+                  nodeSelector:
+                    additionalProperties:
                       type: string
-                    operator:
+                    description: NodeSelector is merged into the worker node selector.
+                    type: object
+                  rdma:
+                    description: |-
+                      RDMA controls whether workers request hostNetwork and an RDMA device.
+                      Nil defaults to auto (enabled when workers > 1 and gpusPerWorker >= 8).
+                    type: boolean
+                  resources:
+                    default: {}
+                    description: Resources is the per-worker compute shape.
+                    properties:
+                      cpu:
+                        default: "8"
+                        description: CPU is the CPU request/limit per worker, e.g.
+                          "16".
+                        type: string
+                      gpusPerWorker:
+                        default: 1
+                        description: GPUsPerWorker is the number of GPUs attached
+                          to every worker.
+                        format: int32
+                        minimum: 0
+                        type: integer
+                      memory:
+                        default: 32Gi
+                        description: Memory is the memory request/limit per worker,
+                          e.g. "64Gi".
+                        type: string
+                    type: object
+                  runID:
+                    default: 1
+                    description: |-
+                      RunID is the user-facing run identifier. It starts at 1, stays unchanged
+                      across automatic restarts and continue operations, and increments on re-run.
+                    format: int32
+                    minimum: 1
+                    type: integer
+                  sharedStorage:
+                    description: SharedStorage mounts PVCs into every worker (read-write
+                      or read-only).
+                    items:
+                      description: StorageMount mounts a PVC into every worker.
+                      properties:
+                        claimName:
+                          description: ClaimName is the PVC to mount.
+                          minLength: 1
+                          type: string
+                        mountPath:
+                          description: MountPath must be an absolute path.
+                          pattern: ^/[^ ]*$
+                          type: string
+                        readOnly:
+                          default: false
+                          description: ReadOnly mounts the volume read-only.
+                          type: boolean
+                        subPath:
+                          description: SubPath is an optional sub-directory of the
+                            volume.
+                          type: string
+                      required:
+                      - claimName
+                      - mountPath
+                      type: object
+                    maxItems: 32
+                    type: array
+                  suspend:
+                    description: |-
+                      Suspend stops the underlying TrainJob and releases workers without deleting
+                      the task; clearing Suspend resumes execution under the same RunID.
+                    type: boolean
+                  terminationGracePeriodSeconds:
+                    description: |-
+                      TerminationGracePeriodSeconds sets the pod graceful shutdown window
+                      (default 30s) so training processes can flush checkpoints on preemption or stop.
+                    format: int64
+                    maximum: 3600
+                    minimum: 0
+                    type: integer
+                  tolerations:
+                    description: Tolerations are applied to every worker pod.
+                    items:
                       description: |-
-                        Operator represents a key's relationship to the value.
-                        Valid operators are Exists, Equal, Lt, and Gt. Defaults to Equal.
-                        Exists is equivalent to wildcard for value, so that a pod can
-                        tolerate all taints of a particular category.
-                        Lt and Gt perform numeric comparisons (requires feature gate TaintTolerationComparisonOperators).
-                      type: string
-                    tolerationSeconds:
-                      description: |-
-                        TolerationSeconds represents the period of time the toleration (which must be
-                        of effect NoExecute, otherwise this field is ignored) tolerates the taint. By default,
-                        it is not set, which means tolerate the taint forever (do not evict). Zero and
-                        negative values will be treated as 0 (evict immediately) by the system.
-                      format: int64
-                      type: integer
-                    value:
-                      description: |-
-                        Value is the taint value the toleration matches to.
-                        If the operator is Exists, the value should be empty, otherwise just a regular string.
-                      type: string
-                  type: object
-                type: array
+                        The pod this Toleration is attached to tolerates any taint that matches
+                        the triple <key,value,effect> using the matching operator <operator>.
+                      properties:
+                        effect:
+                          description: |-
+                            Effect indicates the taint effect to match. Empty means match all taint effects.
+                            When specified, allowed values are NoSchedule, PreferNoSchedule and NoExecute.
+                          type: string
+                        key:
+                          description: |-
+                            Key is the taint key that the toleration applies to. Empty means match all taint keys.
+                            If the key is empty, operator must be Exists; this combination means to match all values and all keys.
+                          type: string
+                        operator:
+                          description: |-
+                            Operator represents a key's relationship to the value.
+                            Valid operators are Exists, Equal, Lt, and Gt. Defaults to Equal.
+                            Exists is equivalent to wildcard for value, so that a pod can
+                            tolerate all taints of a particular category.
+                            Lt and Gt perform numeric comparisons (requires feature gate TaintTolerationComparisonOperators).
+                          type: string
+                        tolerationSeconds:
+                          description: |-
+                            TolerationSeconds represents the period of time the toleration (which must be
+                            of effect NoExecute, otherwise this field is ignored) tolerates the taint. By default,
+                            it is not set, which means tolerate the taint forever (do not evict). Zero and
+                            negative values will be treated as 0 (evict immediately) by the system.
+                          format: int64
+                          type: integer
+                        value:
+                          description: |-
+                            Value is the taint value the toleration matches to.
+                            If the operator is Exists, the value should be empty, otherwise just a regular string.
+                          type: string
+                      type: object
+                    maxItems: 32
+                    type: array
+                  ttlSecondsAfterFinished:
+                    description: |-
+                      TTLSecondsAfterFinished cleans up finished round resources (TrainJob,
+                      TrainingRuntime, JobSet, Pods) this many seconds after CompletionTime
+                      while keeping the TrainTask status.
+                    format: int32
+                    minimum: 0
+                    type: integer
+                  workers:
+                    default: 1
+                    description: Workers is the number of workers (>= 1). All workers
+                      are scheduled as a gang.
+                    format: int32
+                    maximum: 256
+                    minimum: 1
+                    type: integer
+                  workingDir:
+                    description: WorkingDir sets the container's working directory.
+                    type: string
+                type: object
               workerCounts:
                 description: WorkerCounts lists the ordered worker counts to benchmark
                   (e.g. [1, 2, 4]).
@@ -446,9 +571,12 @@ spec:
                 minItems: 1
                 type: array
             required:
-            - image
+            - template
             - workerCounts
             type: object
+            x-kubernetes-validations:
+            - message: spec.template.image is required
+              rule: has(self.template.image) && size(self.template.image) > 0
           status:
             description: BenchmarkSuiteStatus reports ladder progress and parsed scaling
               measurements.

@@ -18,9 +18,7 @@ package controller
 
 import (
 	"context"
-	"maps"
 	"slices"
-	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -90,10 +88,6 @@ func (r *BenchmarkSuiteReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, r.updateSuiteStatus(ctx, origStatus, &suite)
 	}
 
-	// Prune steps and recorded results that are no longer in workerCounts (a
-	// shrunk ladder) so stale tasks stop consuming quota and no removed rung
-	// pollutes the aggregates. Run before the terminal early return so an
-	// already succeeded suite is trimmed too.
 	if err := r.pruneStepsOutsideCounts(ctx, &suite, counts); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -118,8 +112,6 @@ func (r *BenchmarkSuiteReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, r.updateSuiteStatus(ctx, origStatus, &suite)
 	}
 
-	// Only a succeeded rung advances the ladder. A failed rung stays recorded
-	// but is selected again, so a resume retries it instead of skipping it.
 	recorded := make(map[int32]trainjobv1alpha1.BenchmarkScaleResult, len(suite.Status.Results))
 	for _, res := range suite.Status.Results {
 		if res.Phase == trainjobv1alpha1.PhaseSucceeded {
@@ -161,7 +153,7 @@ func (r *BenchmarkSuiteReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		if err := r.Create(ctx, desired); err != nil {
 			return ctrl.Result{}, err
 		}
-		logger.V(1).Info("Created benchmark step task", "suite", suite.Name, "workers", targetWorkers)
+		logger.V(1).Info("Created benchmark step TrainTask", "suite", suite.Name, "workers", targetWorkers)
 		suite.Status.Phase = trainjobv1alpha1.BenchmarkPhaseRunning
 		meta.SetStatusCondition(&suite.Status.Conditions, metav1.Condition{
 			Type:               condBenchmarkReady,
@@ -176,7 +168,7 @@ func (r *BenchmarkSuiteReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, err
 	}
 
-	if child.Status.Phase == trainjobv1alpha1.PhaseStopped && child.Spec.DesiredState == trainjobv1alpha1.DesiredStateStopped {
+	if child.Status.Phase == trainjobv1alpha1.PhaseStopped && child.Spec.Suspend {
 		applyRunControl(&child.Spec, true)
 		if err := r.Update(ctx, &child); err != nil {
 			return ctrl.Result{}, err
@@ -243,10 +235,6 @@ func (r *BenchmarkSuiteReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	return ctrl.Result{RequeueAfter: time.Millisecond}, nil
 }
 
-// pruneStepsOutsideCounts deletes step TrainTasks and trims status results whose
-// worker count is no longer in the desired ladder. Only children controlled by
-// this suite instance are touched, so same-named tasks from an earlier suite are
-// left alone. Aggregates are recomputed when anything was removed.
 func (r *BenchmarkSuiteReconciler) pruneStepsOutsideCounts(
 	ctx context.Context,
 	suite *trainjobv1alpha1.BenchmarkSuite,
@@ -279,7 +267,7 @@ func (r *BenchmarkSuiteReconciler) pruneStepsOutsideCounts(
 			return err
 		}
 		changed = true
-		logger.V(1).Info("Pruned benchmark step outside workerCounts",
+		logger.V(1).Info("Pruned benchmark step TrainTask outside workerCounts",
 			"suite", suite.Name, "task", tk.Name)
 	}
 
@@ -324,10 +312,6 @@ func (r *BenchmarkSuiteReconciler) pauseActiveStep(
 	return nil
 }
 
-// retryStaleStep reports whether the selected rung is a recorded failure that
-// needs a fresh task. A resumed suite reaches the failed rung again; its stale
-// terminal step is deleted and the suite marked Running so the next reconcile
-// rebuilds it. A step already re-running, or already gone, is left alone.
 func (r *BenchmarkSuiteReconciler) retryStaleStep(
 	ctx context.Context,
 	suite *trainjobv1alpha1.BenchmarkSuite,
@@ -356,8 +340,6 @@ func (r *BenchmarkSuiteReconciler) retryStaleStep(
 	return true, r.updateSuiteStatus(ctx, origStatus, suite)
 }
 
-// hasFailedResult reports whether the rung has a recorded result that did not
-// succeed, i.e. it is awaiting or undergoing a retry.
 func hasFailedResult(suite *trainjobv1alpha1.BenchmarkSuite, workers int32) bool {
 	for i := range suite.Status.Results {
 		if suite.Status.Results[i].Workers == workers &&
@@ -368,9 +350,6 @@ func hasFailedResult(suite *trainjobv1alpha1.BenchmarkSuite, workers int32) bool
 	return false
 }
 
-// recordStepResult overwrites a rung's prior entry in place so Results stays
-// ordered by workers and the baseline rung does not move; it appends only on
-// first sight of the rung.
 func recordStepResult(suite *trainjobv1alpha1.BenchmarkSuite, stepResult trainjobv1alpha1.BenchmarkScaleResult) {
 	for i := range suite.Status.Results {
 		if suite.Status.Results[i].Workers == stepResult.Workers {
@@ -461,48 +440,22 @@ func buildStepTrainTask(
 	workers int32,
 	taskName string,
 ) *trainjobv1alpha1.TrainTask {
-	cmd := suite.Spec.Command
-	if len(cmd) == 0 {
-		cmd = benchmark.DefaultCommand()
+	spec := *suite.Spec.Template.DeepCopy()
+	spec.Workers = workers
+	spec.Suspend = false
+	if len(spec.Command) == 0 {
+		spec.Command = benchmark.DefaultCommand()
 	}
-	labels := map[string]string{BenchmarkSuiteLabel: suite.Name}
-	for k, v := range suite.Labels {
-		if strings.HasPrefix(k, render.WorkspaceLabelPrefix) || strings.HasPrefix(k, render.KueuePrefix) {
-			labels[k] = v
-		}
+	if spec.TTLSecondsAfterFinished == nil {
+		spec.TTLSecondsAfterFinished = new(int32(300))
 	}
-	var annotations map[string]string
-	for k, v := range suite.Annotations {
-		if strings.HasPrefix(k, render.KueuePrefix) {
-			if annotations == nil {
-				annotations = map[string]string{}
-			}
-			annotations[k] = v
-		}
-	}
+	labels, annotations := render.PropagateChildMetadata(&suite.ObjectMeta, map[string]string{BenchmarkSuiteLabel: suite.Name})
 	return &trainjobv1alpha1.TrainTask{
 		Name:        taskName,
 		Namespace:   suite.Namespace,
 		Labels:      labels,
 		Annotations: annotations,
-		Spec: trainjobv1alpha1.TrainTaskSpec{
-			Image:                   suite.Spec.Image,
-			Command:                 slices.Clone(cmd),
-			Workers:                 workers,
-			Resources:               suite.Spec.Resources,
-			GPUType:                 suite.Spec.GPUType,
-			InstanceTypeRef:         suite.Spec.InstanceTypeRef,
-			ImagePullSecrets:        slices.Clone(suite.Spec.ImagePullSecrets),
-			NodeSelector:            maps.Clone(suite.Spec.NodeSelector),
-			Tolerations:             slices.Clone(suite.Spec.Tolerations),
-			RDMA:                    suite.Spec.RDMA,
-			QueueName:               suite.Spec.QueueName,
-			SharedStorage:           slices.Clone(suite.Spec.SharedStorage),
-			ModelMounts:             slices.Clone(suite.Spec.ModelMounts),
-			Env:                     slices.Clone(suite.Spec.Env),
-			EnvFrom:                 slices.Clone(suite.Spec.EnvFrom),
-			TTLSecondsAfterFinished: new(int32(300)),
-		},
+		Spec:        spec,
 	}
 }
 

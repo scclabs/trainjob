@@ -15,14 +15,10 @@ limitations under the License.
 */
 
 // Package render turns a TrainTask into the Kubeflow Trainer v2 objects that run
-// it: one namespaced TrainingRuntime per round (so the worker pod spec — host
-// networking, RDMA, /dev/shm, mounts — is fully controlled) and one TrainJob
-// referencing that runtime.
+// it: one namespaced TrainingRuntime per round and one TrainJob referencing it.
 package render
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"maps"
 	"strconv"
@@ -37,6 +33,7 @@ import (
 	trainerv1alpha1 "github.com/kubeflow/trainer/v2/pkg/apis/trainer/v1alpha1"
 
 	trainjobv1alpha1 "github.com/scclabs/trainjob/api/v1alpha1"
+	"github.com/scclabs/trainjob/pkg/naming"
 )
 
 const (
@@ -88,8 +85,8 @@ const (
 	// QueueNameLabel is the label Kueue reads to place a workload in a LocalQueue.
 	QueueNameLabel = "kueue.x-k8s.io/queue-name"
 
-	// NoQueue is the spec.queueName value that opts a single task out of Kueue
-	// queueing even when the operator sets a default queue.
+	// NoQueue is the kueue.x-k8s.io/queue-name label value that opts a single
+	// task out of Kueue queueing even when --default-queue-name is configured.
 	NoQueue = "none"
 
 	// LabelInstanceType stamps the selected Workspace InstanceType onto worker pods.
@@ -105,87 +102,54 @@ const (
 
 // Options carries operator-wide defaults injected into every rendered worker.
 type Options struct {
-	// GPULabel is the node label holding the GPU type (e.g. nvidia.com/gpu.product).
-	GPULabel string
-	// GPUTolerationKeys are tolerated taint keys of GPU nodes.
-	GPUTolerationKeys []string
-	// SharedMemoryRatio is the /dev/shm fraction of the memory limit.
-	SharedMemoryRatio float64
-	// ServiceAccountName is set on worker pods when non-empty.
+	GPULabel           string
+	GPUTolerationKeys  []string
+	SharedMemoryRatio  float64
 	ServiceAccountName string
-	// DefaultQueueName is the Kueue LocalQueue used when a task sets none.
-	// Empty means tasks are not queued through Kueue unless they name a queue.
-	DefaultQueueName string
-	// RDMAResourceName is the extended resource name for RDMA devices (default "rdma/hca").
-	RDMAResourceName string
-	// RDMAPerWorker is the number of RDMA devices requested per worker when RDMA is enabled (default 1).
-	RDMAPerWorker int32
-	// DefaultMasterPort is the fallback MASTER_PORT when spec.masterPort is unset (default 29500).
-	DefaultMasterPort int32
+	DefaultQueueName   string
+	RDMAResourceName   string
+	RDMAPerWorker      int32
+	DefaultMasterPort  int32
 }
 
 // QueueName returns the Kueue LocalQueue a task is queued through, or "" when
-// queueing is disabled for it. Priority: explicit opt-out ("none") >
-// metadata.labels["kueue.x-k8s.io/queue-name"] > spec.queueName (deprecated) >
-// operator defaultQueueName.
+// queueing is disabled for it. Priority: metadata.labels["kueue.x-k8s.io/queue-name"]
+// ("none" opts out) > operator defaultQueueName.
 func QueueName(task *trainjobv1alpha1.TrainTask, opts Options) string {
-	if task.Spec.QueueName == NoQueue {
-		return ""
-	}
-	if labelQueue := strings.TrimSpace(task.Labels[QueueNameLabel]); labelQueue != "" {
-		if labelQueue == NoQueue {
-			return ""
+	if task != nil {
+		if labelQueue := strings.TrimSpace(task.Labels[QueueNameLabel]); labelQueue != "" {
+			if labelQueue == NoQueue {
+				return ""
+			}
+			return labelQueue
 		}
-		return labelQueue
 	}
-	name := task.Spec.QueueName
-	if name == "" {
-		name = opts.DefaultQueueName
-	}
-	if name == NoQueue {
+	if opts.DefaultQueueName == NoQueue {
 		return ""
 	}
-	return name
+	return opts.DefaultQueueName
 }
 
 // Round carries the values that vary per attempt.
 type Round struct {
-	// RunID is the user-visible run identifier.
-	RunID int32
-	// Round is the 1-based attempt index inside the run.
-	Round int32
-	// RestartCount is injected as RESTART_COUNT.
-	RestartCount int32
-	// ExcludedNodes are hostnames that must not host the new workers.
+	RunID         int32
+	Round         int32
+	RestartCount  int32
 	ExcludedNodes []string
-	// Flavor holds the resolved workspace InstanceType shape when
-	// spec.instanceTypeRef is set.
-	Flavor *InstanceTypeShape
+	Flavor        *InstanceTypeShape
 }
 
 // Names returns the name shared by the TrainingRuntime and TrainJob of a round.
-//
-// <task>-r<run>-<round>, truncated with a short deterministic hash when needed
-// so that distinct long task names never collide within the 63-character DNS
-// label that Trainer and JobSet require.
 func Names(taskName string, r Round) string {
-	suffix := fmt.Sprintf("-r%d-%d", r.RunID, r.Round)
-	if len(taskName)+len(suffix) <= 63 {
-		return taskName + suffix
+	suffix := fmt.Sprintf("r%d-%d", r.RunID, r.Round)
+	full := taskName + "-" + suffix
+	if len(full) <= naming.MaxDNSLabelLen {
+		return full
 	}
-	sum := sha256.Sum256([]byte(taskName))
-	hash := hex.EncodeToString(sum[:])[:6]
-	prefixLen := max(63-len(suffix)-1-len(hash), 1)
-	base := strings.TrimRight(taskName[:prefixLen], "-")
-	if base == "" {
-		base = "t"
-	}
-	return base + "-" + hash + suffix
+	return naming.QualifiedName(taskName, suffix)
 }
 
 // MasterAddr is the rendezvous address of worker 0 for a TrainJob.
-// JobSet creates a headless Service named after the JobSet, and Trainer pods are
-// named <jobset>-node-0-<index>.
 func MasterAddr(trainJobName string) string {
 	return fmt.Sprintf("%s-node-0-0.%s", trainJobName, trainJobName)
 }
@@ -202,8 +166,6 @@ func MasterPort(spec *trainjobv1alpha1.TrainTaskSpec, opts Options) string {
 }
 
 // RDMAEnabled reports whether the task gets host networking and an RDMA device.
-// Unless overridden by spec.rdma, multi-node tasks with >= 8 GPUs per worker
-// enable RDMA automatically.
 func RDMAEnabled(spec *trainjobv1alpha1.TrainTaskSpec) bool {
 	if spec.RDMA != nil {
 		return *spec.RDMA
@@ -211,7 +173,6 @@ func RDMAEnabled(spec *trainjobv1alpha1.TrainTaskSpec) bool {
 	return spec.Workers > 1 && spec.Resources.GPUsPerWorker >= 8
 }
 
-// rdmaLabelValue reads workspace.scclabs.dev/rdma from task labels or annotations.
 func rdmaLabelValue(task *trainjobv1alpha1.TrainTask) string {
 	if task == nil {
 		return ""
@@ -223,10 +184,6 @@ func rdmaLabelValue(task *trainjobv1alpha1.TrainTask) string {
 }
 
 // RDMAEnabledForTask reports whether RDMA should be wired into worker pods.
-// When spec.instanceTypeRef (or r.Flavor) is used, RDMA follows workspace
-// semantics: it is enabled only when explicitly requested via
-// workspace.scclabs.dev/rdma=true or spec.rdma=true. Otherwise it falls back
-// to RDMAEnabled.
 func RDMAEnabledForTask(task *trainjobv1alpha1.TrainTask, r Round) bool {
 	if task == nil {
 		return false
@@ -280,6 +237,30 @@ func ObjectLabels(taskName string, r Round) map[string]string {
 	}
 }
 
+// PropagateChildMetadata extracts workspace/kueue coordination labels and
+// annotations from a parent group/suite onto child TrainTasks.
+func PropagateChildMetadata(meta *metav1.ObjectMeta, baseLabels map[string]string) (map[string]string, map[string]string) {
+	labels := make(map[string]string, len(baseLabels)+4)
+	maps.Copy(labels, baseLabels)
+	var annotations map[string]string
+	if meta != nil {
+		for k, v := range meta.Labels {
+			if strings.HasPrefix(k, WorkspaceLabelPrefix) || strings.HasPrefix(k, KueuePrefix) {
+				labels[k] = v
+			}
+		}
+		for k, v := range meta.Annotations {
+			if strings.HasPrefix(k, KueuePrefix) {
+				if annotations == nil {
+					annotations = map[string]string{}
+				}
+				annotations[k] = v
+			}
+		}
+	}
+	return labels, annotations
+}
+
 // TrainingRuntime renders the per-round runtime that fully describes the workers.
 func TrainingRuntime(task *trainjobv1alpha1.TrainTask, r Round, opts Options) *trainerv1alpha1.TrainingRuntime {
 	name := Names(task.Name, r)
@@ -311,14 +292,10 @@ func TrainingRuntime(task *trainjobv1alpha1.TrainTask, r Round, opts Options) *t
 			},
 			Template: trainerv1alpha1.JobSetTemplateSpec{
 				Spec: jobsetv1alpha2.JobSetSpec{
-					// A headless Service per JobSet gives every worker a stable
-					// DNS name, which is what MASTER_ADDR points at.
 					Network: &jobsetv1alpha2.Network{
 						EnableDNSHostnames:       new(true),
 						PublishNotReadyAddresses: new(true),
 					},
-					// JobSet must never restart a failed Job: the operator owns
-					// restart accounting and starts a new round instead.
 					FailurePolicy: &jobsetv1alpha2.FailurePolicy{MaxRestarts: 0},
 					SuccessPolicy: &jobsetv1alpha2.SuccessPolicy{
 						Operator:             jobsetv1alpha2.OperatorAll,
@@ -393,13 +370,9 @@ func WorkerPodSpec(task *trainjobv1alpha1.TrainTask, r Round, opts Options) core
 	volumes := []corev1.Volume{sharedMemoryVolume(memory, opts.SharedMemoryRatio)}
 	mounts := []corev1.VolumeMount{{
 		Name:      SharedMemoryVolumeName,
-		MountPath: "/dev/shm",
+		MountPath: naming.PlatformShmPath,
 	}}
 	volumes, mounts = appendStorage(volumes, mounts, spec.SharedStorage, "shared")
-	if spec.PublicData != nil {
-		volumes, mounts = appendStorage(volumes, mounts,
-			[]trainjobv1alpha1.StorageMount{*spec.PublicData}, "public")
-	}
 
 	env := platformEnv(task, r, opts)
 	env = mergeEnv(env, spec.Env)
@@ -459,18 +432,6 @@ func WorkerPodSpec(task *trainjobv1alpha1.TrainTask, r Round, opts Options) core
 	return podSpec
 }
 
-// containerCommand turns the TrainTask command into the worker container's
-// argv.
-//
-// The entry point is /bin/sh, which every image that can run a script has:
-// busybox, alpine and the slim CUDA variants ship no bash, and pointing argv[0]
-// straight at bash fails those images at container start with "bash:
-// executable file not found in $PATH". sh then probes for bash and hands over
-// when it exists, so images that have it keep the previous `bash -lc`
-// behaviour (profile files, bash syntax) while the rest fall back to plain sh.
-//
-// The script travels as $0 rather than inline text: a fixed wrapper avoids
-// having to quote an arbitrary script into a nested -c argument.
 func containerCommand(script string) []string {
 	return []string{
 		"/bin/sh",
@@ -480,8 +441,9 @@ func containerCommand(script string) []string {
 	}
 }
 
-// platformEnv is the set of variables every worker receives. PET_* is added by
-// Trainer itself and deliberately not duplicated here.
+// platformEnv injects reserved platform variables plus overridable defaults
+// such as TORCH_NCCL_ASYNC_ERROR_HANDLING=1 so collective communication hangs
+// abort cleanly via NCCL's watchdog instead of stalling GPUs indefinitely.
 func platformEnv(task *trainjobv1alpha1.TrainTask, r Round, opts Options) []corev1.EnvVar {
 	return []corev1.EnvVar{
 		{Name: "TASK_ID", Value: task.Name},
@@ -491,7 +453,6 @@ func platformEnv(task *trainjobv1alpha1.TrainTask, r Round, opts Options) []core
 		{Name: "MASTER_ADDR", Value: MasterAddr(Names(task.Name, r))},
 		{Name: "MASTER_PORT", Value: MasterPort(&task.Spec, opts)},
 		{
-			// Same source as PET_NODE_RANK, offered under the task-wide name too.
 			Name: "NODE_RANK",
 			ValueFrom: &corev1.EnvVarSource{
 				FieldRef: &corev1.ObjectFieldSelector{
@@ -500,6 +461,7 @@ func platformEnv(task *trainjobv1alpha1.TrainTask, r Round, opts Options) []core
 				},
 			},
 		},
+		{Name: "TORCH_NCCL_ASYNC_ERROR_HANDLING", Value: "1"},
 	}
 }
 
@@ -550,8 +512,8 @@ func appendStorage(volumes []corev1.Volume, mounts []corev1.VolumeMount,
 	return volumes, mounts
 }
 
-// mergeEnv lets user variables override platform defaults for non-reserved
-// names; reserved and PET_* names are rejected earlier by admission.
+// mergeEnv lets user variables override non-reserved platform defaults (such as
+// TORCH_NCCL_ASYNC_ERROR_HANDLING); reserved and PET_* names are ignored.
 func mergeEnv(base, user []corev1.EnvVar) []corev1.EnvVar {
 	reserved := map[string]bool{
 		"TASK_ID": true, "RUN_ID": true, "RESTART_COUNT": true,
@@ -605,10 +567,6 @@ func tolerations(spec *trainjobv1alpha1.TrainTaskSpec, opts Options) []corev1.To
 	return append(out, spec.Tolerations...)
 }
 
-// affinity spreads workers of the same round over distinct nodes and keeps them
-// off nodes excluded earlier in the same run. Hard anti-affinity is scoped to
-// the current run/round so terminating pods from an older round do not block
-// scheduling onto healthy nodes.
 func affinity(task *trainjobv1alpha1.TrainTask, r Round) *corev1.Affinity {
 	a := &corev1.Affinity{}
 	if task.Spec.Workers > 1 {
@@ -646,8 +604,6 @@ func affinity(task *trainjobv1alpha1.TrainTask, r Round) *corev1.Affinity {
 }
 
 // TrainJob renders the TrainJob that hands the round to the Trainer controller.
-// The node count comes from the runtime's mlPolicy.numNodes; Trainer keeps the
-// Job's parallelism/completions in sync with it.
 func TrainJob(task *trainjobv1alpha1.TrainTask, r Round, opts Options) *trainerv1alpha1.TrainJob {
 	name := Names(task.Name, r)
 	numNodes := task.Spec.Workers
@@ -672,9 +628,6 @@ func TrainJob(task *trainjobv1alpha1.TrainTask, r Round, opts Options) *trainerv
 		},
 	}
 
-	// Kueue admits the whole gang at once: the TrainJob is created suspended and
-	// Kueue unsuspends it when the LocalQueue has quota for every worker. Without
-	// a queue the TrainJob starts immediately and scheduling is the scheduler's.
 	if queue := QueueName(task, opts); queue != "" {
 		labels[QueueNameLabel] = queue
 		tj.Spec.Suspend = new(true)
@@ -688,6 +641,9 @@ func propagatedLabels(task *trainjobv1alpha1.TrainTask, owned map[string]string)
 	out := make(map[string]string, len(owned)+4)
 	if task != nil {
 		for k, v := range task.Labels {
+			if k == QueueNameLabel && strings.TrimSpace(v) == NoQueue {
+				continue
+			}
 			if strings.HasPrefix(k, WorkspaceLabelPrefix) || strings.HasPrefix(k, KueuePrefix) {
 				out[k] = v
 			}

@@ -367,7 +367,7 @@ func TestNoQueueStartsWithoutKueue(t *testing.T) {
 // With a queue configured the TrainJob waits suspended for Kueue.
 func TestQueuedTrainJobWaitsForKueue(t *testing.T) {
 	tk := task("queued", 1, 0)
-	tk.Spec.QueueName = "research"
+	tk.Labels = map[string]string{render.QueueNameLabel: "research"}
 	tk.Status = trainjobv1alpha1.TrainTaskStatus{RunID: 1, Round: 1, Phase: trainjobv1alpha1.PhaseQueued}
 	r, c := newReconciler(t, tk)
 
@@ -418,14 +418,15 @@ func TestExcludedNodesAreCapped(t *testing.T) {
 	tk := task("many-nodes", 1, 0)
 	tk.Status.ExcludedNodes = []string{"n1", "n2", "n3", "n4", "n5", "n6", "n7", "n8"}
 	r, _ := newReconciler(t, tk)
-	r.excludeNode(tk, "n9")
+	delta := &roundMetricDelta{}
+	r.excludeNode(tk, "n9", delta)
 	if len(tk.Status.ExcludedNodes) != maxExcludedNodes {
 		t.Fatalf("len = %d, want %d", len(tk.Status.ExcludedNodes), maxExcludedNodes)
 	}
 	if tk.Status.ExcludedNodes[0] != "n2" || tk.Status.ExcludedNodes[7] != "n9" {
 		t.Fatalf("FIFO eviction wrong: %v", tk.Status.ExcludedNodes)
 	}
-	r.excludeNode(tk, "n9")
+	r.excludeNode(tk, "n9", delta)
 	if len(tk.Status.ExcludedNodes) != maxExcludedNodes {
 		t.Fatal("a repeated node must not be appended twice")
 	}
@@ -434,7 +435,7 @@ func TestExcludedNodesAreCapped(t *testing.T) {
 // Stopping releases the round and closes an open segment.
 func TestStopReleasesWorkers(t *testing.T) {
 	tk := task("stop-me", 1, 0)
-	tk.Spec.DesiredState = trainjobv1alpha1.DesiredStateStopped
+	tk.Spec.Suspend = true
 	tk.Status.StartedRound = 2
 	tk.Status.SegmentStartedAt = timePtr(fixedNow.Add(-30 * time.Minute))
 	tk.Status.Segments = []trainjobv1alpha1.RunSegment{{
@@ -464,9 +465,9 @@ func TestStopReleasesWorkers(t *testing.T) {
 func TestRerunResetsRunState(t *testing.T) {
 	tk := task("rerun-me", 1, 0)
 	tk.Annotations = map[string]string{
-		AnnotationAction:        "rerun=abc",
-		AnnotationActionApplied: "rerun=old",
+		AnnotationAction: "rerun=abc",
 	}
+	tk.Status.AppliedAction = "rerun=old"
 	tk.Status.RestartCount = 2
 	tk.Status.ExcludedNodes = []string{"gn-a"}
 	tk.Status.MeteredSeconds = 100
@@ -481,8 +482,8 @@ func TestRerunResetsRunState(t *testing.T) {
 	if got.Spec.RunID != 2 {
 		t.Fatalf("runID = %d, want 2", got.Spec.RunID)
 	}
-	if got.Annotations[AnnotationActionApplied] != "rerun=abc" {
-		t.Fatalf("action not marked applied: %q", got.Annotations[AnnotationActionApplied])
+	if got.Status.AppliedAction != "rerun=abc" {
+		t.Fatalf("action not marked applied: %q", got.Status.AppliedAction)
 	}
 	if got.Status.RunID != 2 || got.Status.RestartCount != 0 || len(got.Status.ExcludedNodes) != 0 ||
 		got.Status.MeteredSeconds != 0 {
@@ -540,20 +541,20 @@ func TestStopActionAnnotationStopsTask(t *testing.T) {
 	reconcileOnce(t, r, tk.Name)
 
 	got := getTask(t, c, tk.Name)
-	if got.Spec.DesiredState != trainjobv1alpha1.DesiredStateStopped {
-		t.Fatalf("desiredState = %q, want Stopped", got.Spec.DesiredState)
+	if !got.Spec.Suspend {
+		t.Fatalf("suspend = %v, want true", got.Spec.Suspend)
 	}
 	if got.Status.Phase != trainjobv1alpha1.PhaseStopped {
 		t.Fatalf("phase = %q, want Stopped", got.Status.Phase)
 	}
-	if got.Annotations[AnnotationActionApplied] != "stop=s1" {
-		t.Fatalf("applied-action = %q", got.Annotations[AnnotationActionApplied])
+	if got.Status.AppliedAction != "stop=s1" {
+		t.Fatalf("appliedAction = %q, want stop=s1", got.Status.AppliedAction)
 	}
 }
 
 func TestResumeFromStoppedWithoutAction(t *testing.T) {
 	tk := task("resume-stopped", 1, 0)
-	tk.Spec.DesiredState = trainjobv1alpha1.DesiredStateRunning
+	tk.Spec.Suspend = false
 	tk.Status.Phase = trainjobv1alpha1.PhaseStopped
 	tk.Status.Reason = trainjobv1alpha1.ReasonUserStopped
 	tk.Status.CompletionTime = timePtr(fixedNow.Add(-time.Minute))
@@ -563,7 +564,7 @@ func TestResumeFromStoppedWithoutAction(t *testing.T) {
 
 	got := getTask(t, c, tk.Name)
 	if got.Status.Phase == trainjobv1alpha1.PhaseStopped {
-		t.Fatal("task must resume when desiredState returns to Running")
+		t.Fatal("task must resume when suspend returns to false")
 	}
 	if got.Status.Round != 3 {
 		t.Fatalf("round = %d, want 3", got.Status.Round)
@@ -777,7 +778,7 @@ func TestMaxPreemptionsZeroIsHonored(t *testing.T) {
 func TestStartOrQueueRespectsWebhookInjectedSuspend(t *testing.T) {
 	tk := task("kueue-mutated", 1, 0)
 	tk.Status = trainjobv1alpha1.TrainTaskStatus{}
-	tk.Spec.QueueName = render.NoQueue
+	tk.Labels = map[string]string{render.QueueNameLabel: render.NoQueue}
 	tk.Spec.FaultTolerance.AutoRestart = false
 	tk.Spec.FaultTolerance.MaxRestarts = 0
 

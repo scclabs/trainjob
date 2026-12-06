@@ -19,8 +19,6 @@ limitations under the License.
 package sweep
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"math/rand/v2"
 	"slices"
@@ -30,13 +28,11 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	trainjobv1alpha1 "github.com/scclabs/trainjob/api/v1alpha1"
+	"github.com/scclabs/trainjob/pkg/naming"
 )
 
-const (
-	// MaxTrials caps the number of child TrainTasks created per group.
-	MaxTrials = 256
-	maxName   = 63
-)
+// MaxTrials caps the number of child TrainTasks created per group.
+const MaxTrials = 256
 
 // TrialSpec describes one child TrainTask emitted by ExpandGroup.
 type TrialSpec struct {
@@ -200,9 +196,6 @@ func mergeTemplate(tmpl, override *trainjobv1alpha1.TrainTaskSpec) trainjobv1alp
 	if len(ov.ModelMounts) > 0 {
 		out.ModelMounts = ov.ModelMounts
 	}
-	if ov.PublicData != nil {
-		out.PublicData = ov.PublicData
-	}
 	if ov.RDMA != nil {
 		out.RDMA = ov.RDMA
 	}
@@ -216,9 +209,6 @@ func mergeTemplate(tmpl, override *trainjobv1alpha1.TrainTaskSpec) trainjobv1alp
 		out.TTLSecondsAfterFinished = ov.TTLSecondsAfterFinished
 	}
 	mergeFaultTolerance(&out.FaultTolerance, &ov.FaultTolerance)
-	if ov.QueueName != "" {
-		out.QueueName = ov.QueueName
-	}
 	return *out
 }
 
@@ -232,6 +222,10 @@ func mergeFaultTolerance(dst, src *trainjobv1alpha1.FaultTolerance) {
 	if src.MaxPreemptions != nil {
 		v := *src.MaxPreemptions
 		dst.MaxPreemptions = &v
+	}
+	if src.MaxNodeFailures != nil {
+		v := *src.MaxNodeFailures
+		dst.MaxNodeFailures = &v
 	}
 	if src.QueueTimeoutSeconds > 0 {
 		dst.QueueTimeoutSeconds = src.QueueTimeoutSeconds
@@ -268,51 +262,10 @@ func validateTrialSpec(spec trainjobv1alpha1.TrainTaskSpec) error {
 
 // TrialName returns a deterministic <=63 char child TrainTask name for sweep index idx.
 func TrialName(groupName string, idx int) string {
-	return qualifiedChildName(groupName, "t-"+strconv.Itoa(idx))
+	return naming.QualifiedName(groupName, "t-"+strconv.Itoa(idx))
 }
 
 // MemberName returns a deterministic <=63 char child TrainTask name for a named member.
 func MemberName(groupName, memberName string) string {
-	return qualifiedChildName(groupName, memberName)
-}
-
-func qualifiedChildName(prefix, suffix string) string {
-	full := sanitize(prefix) + "-" + sanitize(suffix)
-	if len(full) <= maxName && full != "-" {
-		return strings.Trim(full, "-")
-	}
-	sum := sha256.Sum256([]byte(prefix + "/" + suffix))
-	hash := hex.EncodeToString(sum[:4])
-	safeSuffix := sanitize(suffix)
-	if len(safeSuffix) > 24 {
-		safeSuffix = safeSuffix[:24]
-	}
-	tail := "-" + hash + "-" + strings.Trim(safeSuffix, "-")
-	headMax := max(maxName-len(tail), 1)
-	head := sanitize(prefix)
-	if len(head) > headMax {
-		head = strings.Trim(head[:headMax], "-")
-	}
-	if head == "" {
-		head = "g"
-	}
-	return head + tail
-}
-
-func sanitize(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	lastDash := false
-	for _, r := range strings.ToLower(s) {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
-			b.WriteRune(r)
-			lastDash = false
-			continue
-		}
-		if !lastDash && b.Len() > 0 {
-			b.WriteByte('-')
-			lastDash = true
-		}
-	}
-	return strings.Trim(b.String(), "-")
+	return naming.QualifiedName(groupName, memberName)
 }

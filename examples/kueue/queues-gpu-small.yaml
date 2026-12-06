@@ -3,7 +3,7 @@
 #   - 两者的 ResourceFlavor 都选中 A100 节点（nodeLabels 相同），但对象名不同；
 #   - queues.yaml 的 ClusterQueue 是 trainjob-gpu（配额 32），LocalQueue 名为 gpu；
 #   - 本文件的 ClusterQueue 是 trainjob-gpu-small（配额 3），LocalQueue 名为 gpu-small。
-# TrainJob 只引用队列名（spec.queueName），不创建下面这些对象。
+# TrainJob 只引用队列名（metadata.labels["kueue.x-k8s.io/queue-name"]），不创建下面这些对象。
 #
 # 配额设计（让另外两个任务必须等待）：
 #   05 里每个任务 1 个 worker，请求 nvidia.com/gpu 3、cpu 4、memory 16Gi；

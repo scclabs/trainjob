@@ -52,6 +52,8 @@ controller:
   # Comma-separated Node taint keys or key=value pairs marking a node unhealthy
   # (same semantics: a match ends running rounds on the node).
   unhealthyNodeTaints: ""
+  # Submit Suspected NodeReports to nodehealth.scclabs.dev on grey faults / user worker reports.
+  enableNodeReporting: true
   extraArgs: []
 
 # Read-only dashboard served by the manager itself over plain HTTP.
@@ -86,7 +88,7 @@ crds:
   keep: true
 
 ingress:
-  enabled: true
+  enabled: false
   className: nginx
   annotations:
     nginx.ingress.kubernetes.io/proxy-body-size: 10m

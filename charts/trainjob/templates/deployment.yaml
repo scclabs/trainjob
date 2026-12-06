@@ -63,6 +63,7 @@ spec:
             {{- if .Values.controller.unhealthyNodeTaints }}
             - {{ printf "--unhealthy-node-taints=%s" .Values.controller.unhealthyNodeTaints | quote }}
             {{- end }}
+            - --enable-node-reporting={{ .Values.controller.enableNodeReporting }}
             {{- if .Values.metrics.enabled }}
             - --metrics-bind-address=:{{ .Values.metrics.port }}
             - --metrics-secure={{ .Values.metrics.secure }}

@@ -52,6 +52,13 @@ rules:
   - list
   - watch
 - apiGroups:
+  - nodehealth.scclabs.dev
+  resources:
+  - nodereports
+  verbs:
+  - create
+  - get
+- apiGroups:
   - trainer.kubeflow.org
   resources:
   - trainingruntimes

@@ -69,31 +69,22 @@ spec:
                 description: |-
                   Command is the startup command. The lines are joined and run by the
                   image's POSIX shell (`/bin/sh -c`), which re-executes it under `bash -lc`
-                  when the image provides bash. Images without any shell (distroless) are
-                  not supported. Exit code 0 means success, anything else means failure.
+                  when the image provides bash. Exit code 0 means success, anything else
+                  means failure. Required on TrainTask; defaults to all_reduce_perf when
+                  omitted in BenchmarkSuite.spec.template.
                 items:
                   type: string
+                maxItems: 64
                 minItems: 1
                 type: array
               description:
                 description: Description is a free-form note, at most 200 characters.
                 maxLength: 200
                 type: string
-              desiredState:
-                default: Running
-                description: |-
-                  DesiredState stops or continues the task. Stopping releases workers and
-                  keeps RUN_ID; continuing resets both restart counters.
-                  Deprecated: use spec.suspend instead.
-                enum:
-                - Running
-                - Stopped
-                type: string
               env:
                 description: |-
                   Env is injected into every worker pod as-is, including credentials, so do
-                  not place plaintext secrets in this user-readable field. The read-only UI
-                  does not render Env.
+                  not place plaintext secrets in this user-readable field.
                 items:
                   description: EnvVar represents an environment variable present in
                     a Container.
@@ -325,7 +316,7 @@ spec:
                     default: 40
                     description: |-
                       MaxPreemptions is the platform-side re-queue budget consumed by preemptions
-                      (default 40). It is not part of the user-facing create form.
+                      (default 40).
                     format: int32
                     maximum: 1000
                     minimum: 0
@@ -362,7 +353,9 @@ spec:
                   type label configured with --gpu-node-label (e.g. a100, h100).
                 type: string
               image:
-                description: Image is the training container image.
+                description: |-
+                  Image is the training container image (required on TrainTask; optional on
+                  templates when overridden by members).
                 minLength: 1
                 type: string
               imagePullSecrets:
@@ -385,16 +378,13 @@ spec:
                       type: string
                   type: object
                   x-kubernetes-map-type: atomic
+                maxItems: 16
                 type: array
               instanceTypeRef:
                 description: |-
                   InstanceTypeRef names a cluster-scoped workspace.scclabs.dev/v1alpha1
-                  InstanceType flavor. The operator resolves it in memory: the flavor wins
-                  for resources (cpu/memory/gpusPerWorker/ephemeralStorage) and gpuType,
-                  contributes its nodeSelector and tolerations, and provides RDMA settings
-                  when workspace.scclabs.dev/rdma=true (or spec.rdma=true) is requested.
-                  The stored spec keeps the user's bytes and status records the resolved
-                  flavor and effective compute shape.
+                  InstanceType flavor. The operator resolves it in memory without mutating
+                  spec, and records the resolved flavor and effective shape in status.
                 maxLength: 63
                 type: string
               masterPort:
@@ -405,10 +395,8 @@ spec:
                 minimum: 1024
                 type: integer
               modelMounts:
-                description: |-
-                  ModelMounts mounts warmed ModelHub caches read-only into every worker.
-                  Each entry resolves a ModelCache to its ready mount coordinates, so the
-                  task does not need to know the underlying claim.
+                description: ModelMounts mounts warmed ModelHub caches read-only into
+                  every worker.
                 items:
                   description: ModelMountSpec references a warmed ModelHub cache to
                     mount read-only.
@@ -429,47 +417,13 @@ spec:
                   required:
                   - modelCache
                   type: object
+                maxItems: 32
                 type: array
               nodeSelector:
                 additionalProperties:
                   type: string
                 description: NodeSelector is merged into the worker node selector.
                 type: object
-              publicData:
-                description: |-
-                  PublicData is an optional read-only platform dataset mount.
-                  Deprecated: use spec.sharedStorage with readOnly: true instead.
-                properties:
-                  claimName:
-                    description: ClaimName is the PVC to mount.
-                    minLength: 1
-                    type: string
-                  mountPath:
-                    description: MountPath must be an absolute path.
-                    pattern: ^/[^ ]*$
-                    type: string
-                  readOnly:
-                    default: false
-                    description: ReadOnly mounts the volume read-only.
-                    type: boolean
-                  subPath:
-                    description: SubPath is an optional sub-directory of the volume.
-                    type: string
-                required:
-                - claimName
-                - mountPath
-                type: object
-              queueName:
-                description: |-
-                  QueueName is the Kueue LocalQueue in this namespace that admits the task.
-                  Deprecated: prefer the metadata label `kueue.x-k8s.io/queue-name`, which
-                  takes precedence over spec.queueName (matching devbox and workspace policy).
-                  When neither the label nor spec.queueName is set, the operator falls back
-                  to --default-queue-name (Helm defaultQueueName). Set spec.queueName to the
-                  literal "none" to opt one task out while a default queue is configured.
-                maxLength: 63
-                pattern: ^(none|[a-z0-9]([-a-z0-9]*[a-z0-9])?)$
-                type: string
               rdma:
                 description: |-
                   RDMA controls whether workers request hostNetwork and an RDMA device.
@@ -505,7 +459,8 @@ spec:
                 minimum: 1
                 type: integer
               sharedStorage:
-                description: SharedStorage is mounted read-write into every worker.
+                description: SharedStorage mounts PVCs into every worker (read-write
+                  or read-only).
                 items:
                   description: StorageMount mounts a PVC into every worker.
                   properties:
@@ -528,11 +483,12 @@ spec:
                   - claimName
                   - mountPath
                   type: object
+                maxItems: 32
                 type: array
               suspend:
                 description: |-
-                  Suspend stops the underlying TrainJob without ending the task
-                  (equivalent to DesiredState=Stopped, kept for Jobs-style UX).
+                  Suspend stops the underlying TrainJob and releases workers without deleting
+                  the task; clearing Suspend resumes execution under the same RunID.
                 type: boolean
               terminationGracePeriodSeconds:
                 description: |-
@@ -581,6 +537,7 @@ spec:
                         If the operator is Exists, the value should be empty, otherwise just a regular string.
                       type: string
                   type: object
+                maxItems: 32
                 type: array
               ttlSecondsAfterFinished:
                 description: |-
@@ -601,29 +558,49 @@ spec:
               workingDir:
                 description: WorkingDir sets the container's working directory.
                 type: string
-            required:
-            - command
-            - image
             type: object
             x-kubernetes-validations:
+            - message: spec.image is required
+              rule: has(self.image) && size(self.image) > 0
+            - message: spec.command is required
+              rule: has(self.command) && size(self.command) > 0
             - message: spec.runID cannot decrease
               rule: self.runID >= oldSelf.runID
-            - message: image, workers, and resources can only change with a re-run
-                (increment spec.runID)
+            - message: image, command, workers, and resources can only change with
+                a re-run (increment spec.runID)
               rule: self.runID != oldSelf.runID || (self.image == oldSelf.image &&
-                self.workers == oldSelf.workers && self.resources == oldSelf.resources)
-            - message: gpuType, instanceTypeRef, workingDir, queueName, masterPort,
-                and rdma can only change with a re-run (increment spec.runID)
+                self.command == oldSelf.command && self.workers == oldSelf.workers
+                && self.resources == oldSelf.resources)
+            - message: gpuType, instanceTypeRef, workingDir, masterPort, and rdma
+                can only change with a re-run (increment spec.runID)
               rule: self.runID != oldSelf.runID || (has(self.gpuType) == has(oldSelf.gpuType)
                 && (!has(self.gpuType) || self.gpuType == oldSelf.gpuType) && has(self.instanceTypeRef)
                 == has(oldSelf.instanceTypeRef) && (!has(self.instanceTypeRef) ||
                 self.instanceTypeRef == oldSelf.instanceTypeRef) && has(self.workingDir)
                 == has(oldSelf.workingDir) && (!has(self.workingDir) || self.workingDir
-                == oldSelf.workingDir) && has(self.queueName) == has(oldSelf.queueName)
-                && (!has(self.queueName) || self.queueName == oldSelf.queueName) &&
-                has(self.masterPort) == has(oldSelf.masterPort) && (!has(self.masterPort)
-                || self.masterPort == oldSelf.masterPort) && has(self.rdma) == has(oldSelf.rdma)
-                && (!has(self.rdma) || self.rdma == oldSelf.rdma))
+                == oldSelf.workingDir) && has(self.masterPort) == has(oldSelf.masterPort)
+                && (!has(self.masterPort) || self.masterPort == oldSelf.masterPort)
+                && has(self.rdma) == has(oldSelf.rdma) && (!has(self.rdma) || self.rdma
+                == oldSelf.rdma))
+            - message: modelMounts, sharedStorage, and imagePullSecrets can only change
+                with a re-run (increment spec.runID)
+              rule: self.runID != oldSelf.runID || (has(self.modelMounts) == has(oldSelf.modelMounts)
+                && (!has(self.modelMounts) || self.modelMounts == oldSelf.modelMounts)
+                && has(self.sharedStorage) == has(oldSelf.sharedStorage) && (!has(self.sharedStorage)
+                || self.sharedStorage == oldSelf.sharedStorage) && has(self.imagePullSecrets)
+                == has(oldSelf.imagePullSecrets) && (!has(self.imagePullSecrets) ||
+                self.imagePullSecrets == oldSelf.imagePullSecrets))
+            - message: nodeSelector and tolerations can only change with a re-run
+                (increment spec.runID)
+              rule: self.runID != oldSelf.runID || (has(self.nodeSelector) == has(oldSelf.nodeSelector)
+                && (!has(self.nodeSelector) || self.nodeSelector == oldSelf.nodeSelector)
+                && has(self.tolerations) == has(oldSelf.tolerations) && (!has(self.tolerations)
+                || self.tolerations == oldSelf.tolerations))
+            - message: env and envFrom can only change with a re-run (increment spec.runID)
+              rule: self.runID != oldSelf.runID || (has(self.env) == has(oldSelf.env)
+                && (!has(self.env) || self.env == oldSelf.env) && has(self.envFrom)
+                == has(oldSelf.envFrom) && (!has(self.envFrom) || self.envFrom ==
+                oldSelf.envFrom))
             - message: spec.env cannot override reserved platform variables or PET_*
                 variables
               rule: '!has(self.env) || self.env.all(e, !(e.name in [''TASK_ID'',''RUN_ID'',''RESTART_COUNT'',''NNODES'',''NODE_RANK'',''MASTER_ADDR'',''MASTER_PORT''])
@@ -636,25 +613,17 @@ spec:
             description: TrainTaskStatus defines the observed state of TrainTask.
             properties:
               appliedAction:
-                description: |-
-                  AppliedAction records the last action id whose status-side effects were
-                  applied, so a repeated request is honoured once.
                 type: string
               archivedMeteredGPUSeconds:
                 format: int64
                 type: integer
               archivedMeteredSeconds:
-                description: |-
-                  ArchivedMeteredSeconds and ArchivedMeteredGPUSeconds retain totals from
-                  closed segments trimmed past the segment history cap.
                 format: int64
                 type: integer
               completionTime:
-                description: CompletionTime is when the task entered a terminal phase.
                 format: date-time
                 type: string
               conditions:
-                description: Conditions are standard Kubernetes conditions.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -711,25 +680,14 @@ spec:
                   type: object
                 type: array
               excludedNodes:
-                description: ExcludedNodes lists nodes excluded for the rest of this
-                  run.
                 items:
                   type: string
                 type: array
               gpuType:
-                description: |-
-                  GPUType reports the effective GPU type for the current round (from
-                  spec.instanceTypeRef's gpuModel or spec.gpuType).
                 type: string
               instanceType:
-                description: |-
-                  InstanceType is the Workspace InstanceType flavor resolved from
-                  spec.instanceTypeRef for the current round.
                 type: string
               lastFailureSummary:
-                description: |-
-                  LastFailureSummary captures the termination message (populated via
-                  FallbackToLogsOnError) from the most recent failed worker container.
                 type: string
               maxNodeFailures:
                 format: int32
@@ -738,28 +696,17 @@ spec:
                 format: int32
                 type: integer
               maxRestarts:
-                description: MaxRestarts, MaxPreemptions and MaxNodeFailures mirror
-                  the effective budgets for display.
                 format: int32
                 type: integer
               message:
-                description: Message explains the current phase or the terminal reason.
                 type: string
               meteredGPUSeconds:
-                description: |-
-                  MeteredGPUSeconds is the accumulated GPU-seconds (workers * gpusPerWorker * seconds)
-                  of the current run.
                 format: int64
                 type: integer
               meteredSeconds:
-                description: MeteredSeconds is the accumulated metered time of the
-                  current run.
                 format: int64
                 type: integer
               modelMounts:
-                description: |-
-                  ModelMounts reports the coordinates each spec.modelMounts entry resolved
-                  to for the current round.
                 items:
                   description: ResolvedModelMount records the mount coordinates a
                     ModelCache resolved to.
@@ -779,38 +726,29 @@ spec:
                   type: object
                 type: array
               nextRoundAfter:
-                description: NextRoundAfter is the earliest time a recovering task
-                  may create its next round.
                 format: date-time
                 type: string
               nodeFailureCount:
-                description: NodeFailureCount is the node-failure restart budget already
-                  consumed.
                 format: int32
                 type: integer
               observedGeneration:
-                description: ObservedGeneration is the last spec generation reconciled.
                 format: int64
                 type: integer
               phase:
-                description: Phase is the current lifecycle phase.
+                description: |-
+                  TrainTaskPhase is the lifecycle phase of a TrainTask:
+                  Queued, Starting, Running, Recovering, Succeeded, Failed, Stopped, Interrupted.
                 type: string
               preemptionCount:
-                description: PreemptionCount is the preemption re-queue budget already
-                  consumed.
                 format: int32
                 type: integer
               queuedSince:
-                description: QueuedSince is when the current queue wait started.
                 format: date-time
                 type: string
               reason:
-                description: Reason is a machine-readable terminal / recovery reason.
                 type: string
               resources:
-                description: |-
-                  Resources reports the effective per-worker compute shape for the current
-                  round (after applying spec.instanceTypeRef when set).
+                description: WorkerResources describes the per-worker compute shape.
                 properties:
                   cpu:
                     default: "8"
@@ -830,63 +768,44 @@ spec:
                     type: string
                 type: object
               restartCount:
-                description: RestartCount is the failure-class restart budget already
-                  consumed.
                 format: int32
                 type: integer
               round:
-                description: Round is the 1-based attempt counter within the current
-                  run.
                 format: int32
                 type: integer
               runID:
-                description: RunID is the RUN_ID currently executing.
                 format: int32
                 type: integer
               segmentStartedAt:
-                description: SegmentStartedAt is when the current metered segment
-                  started.
                 format: date-time
                 type: string
               segments:
-                description: Segments is the per-round metering history of the current
-                  run.
                 items:
                   description: |-
                     RunSegment is one metered run segment: from the moment every worker is running
                     to the moment the round ends.
                   properties:
                     endReason:
-                      description: EndReason is one of the Reason* constants.
                       type: string
                     endedAt:
-                      description: EndedAt is when the round ended.
                       format: date-time
                       type: string
                     gpusPerWorker:
-                      description: GPUsPerWorker is the per-worker GPU count the segment
-                        was metered at.
                       format: int32
                       type: integer
                     meteredSeconds:
-                      description: MeteredSeconds is the metered duration of the segment.
                       format: int64
                       type: integer
                     round:
-                      description: Round is the 1-based attempt index within the run.
                       format: int32
                       type: integer
                     runID:
-                      description: RunID is the run this segment belongs to.
                       format: int32
                       type: integer
                     startedAt:
-                      description: StartedAt is when all workers started running.
                       format: date-time
                       type: string
                     workers:
-                      description: Workers is the worker count the segment was metered
-                        at.
                       format: int32
                       type: integer
                   required:
@@ -896,46 +815,29 @@ spec:
                   type: object
                 type: array
               startedAt:
-                description: StartedAt is when all workers of the first round started
-                  running.
                 format: date-time
                 type: string
               startedRound:
-                description: |-
-                  StartedRound is the round whose TrainJob exists right now (0 when none).
-                  It lets the operator tell its own deletions from platform preemption.
                 format: int32
                 type: integer
               startingSince:
-                description: |-
-                  StartingSince is when Kueue admitted the round and its workers began
-                  starting. It starts the startup timeout; time spent in the queue is not
-                  counted against it.
                 format: date-time
                 type: string
               startingStep:
-                description: StartingStep is the current step while Phase=Starting.
                 type: string
               workers:
-                description: Workers reports the current worker placement.
                 items:
                   description: WorkerPod reports one worker's placement.
                   properties:
                     name:
-                      description: Name is the pod name.
                       type: string
                     node:
-                      description: Node is the node the worker landed on.
                       type: string
                     phase:
-                      description: Phase is the pod phase.
                       type: string
                     ready:
-                      description: Ready reports whether the PodReady condition is
-                        True.
                       type: boolean
                     workerIndex:
-                      description: WorkerIndex is PET_NODE_RANK.
                       format: int32
                       type: integer
                   required:

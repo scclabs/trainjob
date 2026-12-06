@@ -308,7 +308,7 @@ func TestTerminalMetricsAreCountedOnceAcrossConflictRetry(t *testing.T) {
 // once-only guarantee.
 func TestStopMetricsAreCountedOnceAcrossConflictRetry(t *testing.T) {
 	tk := task("stop-metrics", 1, 0)
-	tk.Spec.DesiredState = trainjobv1alpha1.DesiredStateStopped
+	tk.Spec.Suspend = true
 	c := conflictClient(t, tk)
 	r := reconcilerFor(t, c)
 
@@ -460,7 +460,7 @@ func TestMaxRuntimeConflictKeepsRoundUntilPersisted(t *testing.T) {
 func TestStopConflictKeepsRoundUntilPersisted(t *testing.T) {
 	tk := task("conflict-stop", 1, 0)
 	tk.Spec.RunID = 1
-	tk.Spec.DesiredState = trainjobv1alpha1.DesiredStateStopped
+	tk.Spec.Suspend = true
 	tk.Status.RunID = 1
 	tk.Status.Phase = trainjobv1alpha1.PhaseRunning
 	tk.Status.Round = 1

@@ -1,7 +1,7 @@
 # 无 GPU 的整任务成组排队：3 个任务各要 1 个 worker、每 worker cpu 2 / memory 4Gi。
 # 排队的对象和配额来自 examples/kueue/queues-cpu.yaml，先执行：
 #   kubectl apply -f examples/kueue/queues-cpu.yaml
-# 它在本命名空间（trainjob-demo）建出名为 cpu 的 LocalQueue，下面 spec.queueName 指向它。
+# 它在本命名空间（trainjob-demo）建出名为 cpu 的 LocalQueue，下面 kueue.x-k8s.io/queue-name 标签指向它。
 #
 # 期望（ClusterQueue 配额为 cpu 2 / memory 6Gi，只够一个任务）：
 # 依次 apply 后 verify-queue-cpu-1 进入 Running，其余停在 Queued（等待 Kueue 准入）；
@@ -11,12 +11,13 @@ apiVersion: trainjob.scclabs.dev/v1alpha1
 kind: TrainTask
 metadata:
   name: verify-queue-cpu-1
+  labels:
+    kueue.x-k8s.io/queue-name: cpu
 spec:
   description: 占满队列配额，跑满后释放
   image: busybox:1.36
   command: ["echo holding the cpu quota; sleep 900"]
   workers: 1
-  queueName: cpu
   resources:
     gpusPerWorker: 0
     cpu: "2"
@@ -26,12 +27,13 @@ apiVersion: trainjob.scclabs.dev/v1alpha1
 kind: TrainTask
 metadata:
   name: verify-queue-cpu-2
+  labels:
+    kueue.x-k8s.io/queue-name: cpu
 spec:
   description: 配额已占满，排在第二个
   image: busybox:1.36
   command: ["echo I had to wait; sleep 60"]
   workers: 1
-  queueName: cpu
   resources:
     gpusPerWorker: 0
     cpu: "2"
@@ -41,12 +43,13 @@ apiVersion: trainjob.scclabs.dev/v1alpha1
 kind: TrainTask
 metadata:
   name: verify-queue-cpu-3
+  labels:
+    kueue.x-k8s.io/queue-name: cpu
 spec:
   description: 配额已占满，排在第三个
   image: busybox:1.36
   command: ["echo I had to wait too; sleep 60"]
   workers: 1
-  queueName: cpu
   resources:
     gpusPerWorker: 0
     cpu: "2"

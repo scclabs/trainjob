@@ -59,7 +59,7 @@ func TestBenchmarkSuiteStepFailureStopsLadder(t *testing.T) {
 	suite := &trainjobv1alpha1.BenchmarkSuite{
 		Name: "fail-ladder", Namespace: testNamespace,
 		Spec: trainjobv1alpha1.BenchmarkSuiteSpec{
-			Image:        suiteImage,
+			Template:     trainjobv1alpha1.TrainTaskSpec{Image: suiteImage},
 			WorkerCounts: []int32{1, 4},
 		},
 	}
@@ -122,7 +122,7 @@ func TestBenchmarkSuiteMetricReadFailureStillSucceeds(t *testing.T) {
 			suite := &trainjobv1alpha1.BenchmarkSuite{
 				Name: "metric-miss", Namespace: testNamespace,
 				Spec: trainjobv1alpha1.BenchmarkSuiteSpec{
-					Image:        suiteImage,
+					Template:     trainjobv1alpha1.TrainTaskSpec{Image: suiteImage},
 					WorkerCounts: []int32{2},
 				},
 			}
@@ -159,7 +159,7 @@ func TestBenchmarkSuiteSuspendPausesAndResumesStep(t *testing.T) {
 	suite := &trainjobv1alpha1.BenchmarkSuite{
 		Name: "pause-ladder", Namespace: testNamespace,
 		Spec: trainjobv1alpha1.BenchmarkSuiteSpec{
-			Image:        suiteImage,
+			Template:     trainjobv1alpha1.TrainTaskSpec{Image: suiteImage},
 			WorkerCounts: []int32{1, 4},
 		},
 	}
@@ -181,7 +181,7 @@ func TestBenchmarkSuiteSuspendPausesAndResumesStep(t *testing.T) {
 	reconcileSuite(t, r, "pause-ladder")
 
 	paused := getTask(t, c, step1)
-	if !paused.Spec.Suspend || paused.Spec.DesiredState != trainjobv1alpha1.DesiredStateStopped {
+	if !paused.Spec.Suspend {
 		t.Fatalf("active step not paused: %+v", paused.Spec)
 	}
 	got := getSuite(t, c, "pause-ladder")
@@ -202,7 +202,7 @@ func TestBenchmarkSuiteSuspendPausesAndResumesStep(t *testing.T) {
 	reconcileSuite(t, r, "pause-ladder")
 
 	resumed := getTask(t, c, step1)
-	if resumed.Spec.Suspend || resumed.Spec.DesiredState != trainjobv1alpha1.DesiredStateRunning {
+	if resumed.Spec.Suspend {
 		t.Fatalf("step not resumed: %+v", resumed.Spec)
 	}
 	if got := getSuite(t, c, "pause-ladder"); got.Status.Phase != trainjobv1alpha1.BenchmarkPhaseRunning {
@@ -214,7 +214,7 @@ func TestBenchmarkSuiteSuspendedWithoutStepsIsQuiet(t *testing.T) {
 	suite := &trainjobv1alpha1.BenchmarkSuite{
 		Name: "idle-suspended", Namespace: testNamespace,
 		Spec: trainjobv1alpha1.BenchmarkSuiteSpec{
-			Image:        suiteImage,
+			Template:     trainjobv1alpha1.TrainTaskSpec{Image: suiteImage},
 			WorkerCounts: []int32{1},
 			Suspend:      true,
 		},
@@ -233,7 +233,7 @@ func TestBenchmarkSuiteSuspendedWithoutStepsIsQuiet(t *testing.T) {
 func TestBenchmarkSuiteEmptyWorkerCountsFails(t *testing.T) {
 	suite := &trainjobv1alpha1.BenchmarkSuite{
 		Name: "no-counts", Namespace: testNamespace,
-		Spec: trainjobv1alpha1.BenchmarkSuiteSpec{Image: suiteImage},
+		Spec: trainjobv1alpha1.BenchmarkSuiteSpec{Template: trainjobv1alpha1.TrainTaskSpec{Image: suiteImage}},
 	}
 	r, c := newSuiteReconciler(t, nil, suite)
 	reconcileSuite(t, r, "no-counts")

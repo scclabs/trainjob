@@ -21,6 +21,7 @@ import (
 	"context"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -28,6 +29,10 @@ import (
 
 	trainjobv1alpha1 "github.com/scclabs/trainjob/api/v1alpha1"
 )
+
+// terminalSeriesRetention bounds how long completed tasks emit per-task metered
+// series so large hyperparameter sweeps do not inflate Prometheus cardinality.
+const terminalSeriesRetention = time.Hour
 
 var (
 	// RoundTerminationsTotal counts ended rounds by end reason.
@@ -70,7 +75,10 @@ var allPhases = []trainjobv1alpha1.TrainTaskPhase{
 // TaskCollector emits point-in-time gauges from the manager's informer cache.
 type TaskCollector struct {
 	reader client.Reader
+	Now    func() time.Time
 }
+
+const labelNamespace = "namespace"
 
 var (
 	tasksDesc = prometheus.NewDesc(
@@ -90,13 +98,18 @@ var (
 	)
 	meteredSecondsDesc = prometheus.NewDesc(
 		"trainjob_task_metered_seconds",
-		"Accumulated metered seconds for a TrainTask run.",
-		[]string{"namespace", "name", "run_id"}, nil,
+		"Accumulated metered seconds for an active or recently finished TrainTask run.",
+		[]string{labelNamespace, "name", "run_id"}, nil,
 	)
 	meteredGPUSecondsDesc = prometheus.NewDesc(
 		"trainjob_task_metered_gpu_seconds",
-		"Accumulated metered GPU-seconds for a TrainTask run.",
-		[]string{"namespace", "name", "run_id"}, nil,
+		"Accumulated metered GPU-seconds for an active or recently finished TrainTask run.",
+		[]string{labelNamespace, "name", "run_id"}, nil,
+	)
+	namespaceMeteredGPUSecondsDesc = prometheus.NewDesc(
+		"trainjob_namespace_metered_gpu_seconds",
+		"Total metered GPU-seconds across all TrainTasks in a namespace.",
+		[]string{labelNamespace}, nil,
 	)
 )
 
@@ -107,6 +120,7 @@ func (c *TaskCollector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- excludedNodesDesc
 	ch <- meteredSecondsDesc
 	ch <- meteredGPUSecondsDesc
+	ch <- namespaceMeteredGPUSecondsDesc
 }
 
 // Collect implements prometheus.Collector.
@@ -116,7 +130,13 @@ func (c *TaskCollector) Collect(ch chan<- prometheus.Metric) {
 		return
 	}
 
+	now := time.Now()
+	if c.Now != nil {
+		now = c.Now()
+	}
+
 	phaseCounts := make(map[trainjobv1alpha1.TrainTaskPhase]float64, len(allPhases))
+	nsGPUSeconds := make(map[string]float64)
 	var activeGPUs float64
 	var excludedNodes float64
 
@@ -137,19 +157,29 @@ func (c *TaskCollector) Collect(ch chan<- prometheus.Metric) {
 		if !phase.IsTerminal() {
 			excludedNodes += float64(len(t.Status.ExcludedNodes))
 		}
-		runID := strconv.Itoa(int(max(t.Status.RunID, t.Spec.RunID)))
-		ch <- prometheus.MustNewConstMetric(
-			meteredSecondsDesc, prometheus.GaugeValue, float64(t.Status.MeteredSeconds),
-			t.Namespace, t.Name, runID,
-		)
-		ch <- prometheus.MustNewConstMetric(
-			meteredGPUSecondsDesc, prometheus.GaugeValue, float64(t.Status.MeteredGPUSeconds),
-			t.Namespace, t.Name, runID,
-		)
+
+		meteredSec, meteredGPUSec := t.Status.LiveMeteredTotals(now)
+		nsGPUSeconds[t.Namespace] += float64(meteredGPUSec)
+
+		if !phase.IsTerminal() || t.Status.CompletionTime == nil ||
+			now.Sub(t.Status.CompletionTime.Time) <= terminalSeriesRetention {
+			runID := strconv.Itoa(int(max(t.Status.RunID, t.Spec.RunID)))
+			ch <- prometheus.MustNewConstMetric(
+				meteredSecondsDesc, prometheus.GaugeValue, float64(meteredSec),
+				t.Namespace, t.Name, runID,
+			)
+			ch <- prometheus.MustNewConstMetric(
+				meteredGPUSecondsDesc, prometheus.GaugeValue, float64(meteredGPUSec),
+				t.Namespace, t.Name, runID,
+			)
+		}
 	}
 
 	for _, p := range allPhases {
 		ch <- prometheus.MustNewConstMetric(tasksDesc, prometheus.GaugeValue, phaseCounts[p], string(p))
+	}
+	for ns, total := range nsGPUSeconds {
+		ch <- prometheus.MustNewConstMetric(namespaceMeteredGPUSecondsDesc, prometheus.GaugeValue, total, ns)
 	}
 	ch <- prometheus.MustNewConstMetric(activeGPUsDesc, prometheus.GaugeValue, activeGPUs)
 	ch <- prometheus.MustNewConstMetric(excludedNodesDesc, prometheus.GaugeValue, excludedNodes)

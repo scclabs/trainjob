@@ -28,7 +28,7 @@ kubectl -n trainjob-demo get traintasks -w
 
 要点：
 - `command` 各行拼接后由镜像的 `/bin/sh -c`（存在 bash 时 `bash -lc`）执行；镜像必须包含 shell（不支持 distroless）。退出码 `0` 为成功，非 `0` 按预算重排。
-- 多机环境变量 `TASK_ID`、`RUN_ID`、`RESTART_COUNT`、`NNODES`、`NODE_RANK`、`MASTER_ADDR`（`<jobset>-node-0-0.<jobset>`）、`MASTER_PORT` 及 `PET_*` 由平台自动注入，用户 `spec.env` 不得覆盖。
+- 多机环境变量 `TASK_ID`、`RUN_ID`、`RESTART_COUNT`、`NNODES`、`NODE_RANK`、`MASTER_ADDR`（`<jobset>-node-0-0.<jobset>`）、`MASTER_PORT` 及 `PET_*` 由平台自动注入，用户 `spec.env` 不得覆盖；默认注入 `TORCH_NCCL_ASYNC_ERROR_HANDLING=1`（用户可在 `spec.env` 中显式覆盖）。
 
 ### 挂载数据与模型缓存
 
@@ -47,7 +47,7 @@ spec:
 ```
 
 - `modelMounts` 挂载为只读；缓存未就绪时任务挂起在 `ModelMountsReady=False`。
-- `modelMounts`、`sharedStorage`、`publicData` 之间路径相等或互相嵌套时会以 `MountPathConflict` 挂起；与 `/dev/shm` 重叠时以 `InvalidMountPath` 挂起。
+- `modelMounts` 与 `sharedStorage` 之间路径相等或互相嵌套时会以 `MountPathConflict` 挂起；与 `/dev/shm` 重叠时以 `InvalidMountPath` 挂起。
 
 ### 环境变量与密钥
 
@@ -100,7 +100,7 @@ spec:
 | `workingDir` / `imagePullSecrets` | string / []LocalObjectReference | — | 容器工作目录与同命名空间拉取 Secret |
 | `nodeSelector` / `tolerations` | map / []Toleration | — | 透传并合并到每个 worker Pod |
 | `env` / `envFrom` | []EnvVar / []EnvFromSource | — | `env` 禁止覆盖保留名与 `PET_*` |
-| `sharedStorage` | []StorageMount | — | 读写/只读 PVC 挂载（`publicData` 已废弃，请改用 `sharedStorage` + `readOnly: true`） |
+| `sharedStorage` | []StorageMount | — | 读写/只读 PVC 挂载（只读共享数据集配置 `readOnly: true`） |
 | `modelMounts` | []ModelMountSpec | — | `{modelCache, mountPath, namespace}`，只读挂载 |
 | `rdma` | *bool | 自动 | `workers > 1 && gpusPerWorker >= 8` 时默认开启 |
 | `masterPort` | int32 | `29500` | `1024–65535`，默认取 `--default-master-port` |
@@ -112,11 +112,12 @@ spec:
 | `faultTolerance.maxPreemptions` | int32 | `40` | `0–1000`（`Preempted`，不消耗 `maxRestarts`） |
 | `faultTolerance.queueTimeoutSeconds` | int64 | `86400` | `>= 60` |
 | `faultTolerance.maxRuntimeSeconds` | int64 | `604800` | `60–2592000`（按累计计量时长判定） |
-| `suspend` | bool | `false` | 暂停/恢复任务（`desiredState` 已废弃） |
-| `runID` | int32 | `1` | `>= 1`，单调不减；递增时触发重跑 |
-| `queueName` | string | — | 已废弃；优先使用 `metadata.labels["kueue.x-k8s.io/queue-name"]`，`none` 跳过 Kueue |
+| `suspend` | bool | `false` | 暂停/恢复任务 |
+| `runID` | int32 | `1` | `>= 1`，单调不减；递增时解锁全部冻结 worker 规格字段并触发重跑 |
 
-**`status` 关键字段**：`phase`、`startingStep`、`message`、`reason`、`runID`、`round`、`startedRound`、`restartCount`、`preemptionCount`、`nodeFailureCount`、`lastFailureSummary`、`excludedNodes`、`queuedSince`、`startingSince`、`segments[]`、`meteredSeconds`、`meteredGPUSeconds`、`workers[]`、`instanceType`、`modelMounts[]`、`conditions[]`。
+> **队列指定**：通过标准标签 `metadata.labels["kueue.x-k8s.io/queue-name"]` 指定同命名空间 `LocalQueue`（未设时回退 `--default-queue-name`，设为 `"none"` 显式跳过队列）。
+
+**`status` 关键字段**：`phase`、`startingStep`、`message`、`reason`、`runID`、`round`、`startedRound`、`appliedAction`、`restartCount`、`preemptionCount`、`nodeFailureCount`、`lastFailureSummary`、`excludedNodes`、`queuedSince`、`startingSince`、`segments[]`、`meteredSeconds`、`meteredGPUSeconds`、`workers[]`、`instanceType`、`modelMounts[]`、`conditions[]`。
 
 ### `TrainTaskGroup` (`trainjob.scclabs.dev/v1alpha1`, Namespaced)
 
@@ -125,10 +126,7 @@ spec:
 
 ### `BenchmarkSuite` (`trainjob.scclabs.dev/v1alpha1`, Namespaced)
 
-- `spec`：`image`（必填）、`command`、`workerCounts`（1–32 项，每项 1–256）、`resources`、`gpuType`、`instanceTypeRef`、`rdma`、`queueName`、`sharedStorage`、`modelMounts`、`imagePullSecrets`、`nodeSelector`、`tolerations`、`env`、`envFrom`、`suspend`。
+- `spec`：`template`（`TrainTaskSpec`，`template.image` 必填，`template.command` 留空自动注入默认 `all_reduce_perf` 命令）、`workerCounts`（1–32 项，每项 1–256）、`suspend`。
 - `status`：`phase`（`Pending` / `Running` / `Suspended` / `Succeeded` / `Failed`）、`currentWorkers`、`results[]`（`workers`、`taskName`、`phase`、`metric`、`scalingEfficiencyPercent`）、`bestMetric`、`conditions[]`。
 
-### `NodeReport` (`nodehealth.scclabs.dev/v1alpha1`, Cluster)
-
-- `spec`：`nodeName`（必填）、`severity`（`Suspected` 默认 | `Confirmed`）、`source`、`taskRef`（聚合去重键，同一值只计一个任务）、`reason`（必填，机器可读，如 `NCCLTimeout`）、`evidence`（≤2048 字符）、`skipDiagnostic`（仅 `Confirmed` 生效：跳过诊断、直接永久隔离）。
-- `status`：`phase`（`Pending` / `BlockedByBudget` / `Diagnosing` / `Cleared` / `ConfirmedUnhealthy`）、`message`、`distinctTasks`、`diagnosticJob`（`namespace/name`）、`metric`（`{name, value, unit}`）、`completedAt`、`observedGeneration`、`conditions[]`（`Ready`）。
+> **配套 `NodeReport` CRD**：属于独立仓库 [`scclabs/nodehealth`](https://github.com/scclabs/nodehealth)（`nodehealth.scclabs.dev/v1alpha1`），详见 `nodehealth` 仓库文档。
