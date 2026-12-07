@@ -188,3 +188,37 @@ func TestMergeTemplateCoversFlavorModelMountsAndFaultTolerance(t *testing.T) {
 		t.Fatalf("faultTolerance = %+v", got.FaultTolerance)
 	}
 }
+
+func TestExpandSweepThreeKeysExceedingCapDoesNotPanic(t *testing.T) {
+	vals := make([]string, 40)
+	for i := range vals {
+		vals[i] = string(rune('a'+(i%26))) + string(rune('0'+(i/26)))
+	}
+	maxTrials := int32(10)
+	grp := &trainjobv1alpha1.TrainTaskGroup{
+		Name: "big-sweep",
+		Spec: trainjobv1alpha1.TrainTaskGroupSpec{
+			Template: trainjobv1alpha1.TrainTaskSpec{
+				Image:   testImage,
+				Command: []string{testTrainCmd},
+			},
+			Sweep: &trainjobv1alpha1.TrainSweepSpec{
+				EnvKeys:   []string{"A", "B", "C"},
+				Values:    map[string][]string{"A": vals, "B": vals, "C": {"1", "2"}},
+				MaxTrials: &maxTrials,
+			},
+		},
+	}
+	trials, err := ExpandGroup(grp)
+	if err != nil {
+		t.Fatalf("ExpandGroup failed: %v", err)
+	}
+	if len(trials) != 10 {
+		t.Fatalf("len(trials) = %d, want 10", len(trials))
+	}
+	for i, tr := range trials {
+		if len(tr.Spec.Env) != 3 {
+			t.Fatalf("trial[%d] env len = %d, want 3 (%+v)", i, len(tr.Spec.Env), tr.Spec.Env)
+		}
+	}
+}

@@ -18,6 +18,7 @@ package naming
 
 import (
 	"fmt"
+	"path"
 	"strings"
 )
 
@@ -79,7 +80,7 @@ func ValidateMountPath(p string) error {
 		return fmt.Errorf("mount path is required")
 	case !strings.HasPrefix(p, "/"):
 		return fmt.Errorf("must be absolute (start with /)")
-	case p == "/":
+	case path.Clean(p) == "/":
 		return fmt.Errorf("cannot mount over the container root")
 	case strings.ContainsAny(p, " \t\n\r"):
 		return fmt.Errorf("must not contain whitespace")
