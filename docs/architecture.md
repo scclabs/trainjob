@@ -28,7 +28,7 @@ Operator 为每一轮运行渲染独立的 `TrainingRuntime`（不复用外部�
 | 失败输出摘要与看门狗 | 默认注入可覆盖的 `TORCH_NCCL_ASYNC_ERROR_HANDLING=1`；worker 开启 `FallbackToLogsOnError`，最先失败容器退出输出（≤2KB）写入 `status.lastFailureSummary` |
 | 启动失败判定 | 镜像拉取/配置错误 + 准入后 15 分钟启动超时（排队时长不计入），计入重启预算 |
 | 按段落计量与最长运行时长 | `status.segments[]` 记录每段时长与 GPU 数，实时计算开放段并在关段时汇总 `meteredSeconds` / `meteredGPUSeconds`；精准在 `maxRuntimeSeconds`（默认 168h）到期触发终止为 `Failed/MaxRuntimeExceeded` |
-| 停止 / 继续 / 重跑 / 人工摘除 | `spec.suspend` 或注解 `trainjob.scclabs.dev/action=stop\|continue\|rerun=<id>` 及 `report-worker=<idx>:<id>` / `report-node=<node>:<id>`（单一水位 `status.appliedAction`） |
+| 停止 / 继续 / 重跑 / 人工摘除 | `spec.suspend` 或注解 `trainjob.scclabs.dev/action=stop\|continue\|rerun=<id>`；人工摘除 `report-worker=<idx>:<id>` / `report-node=<node>:<id>` 需 `0.4.1`+（单一水位 `status.appliedAction`） |
 | `/dev/shm` 与自动 RoCE RDMA | `/dev/shm` 默认按内存上限 50% 挂载；`workers > 1` 且每 worker ≥8 卡时自动启用 `hostNetwork` + `rdma/hca`（可由 `spec.rdma` 覆盖） |
 | 机型目录复用（`instanceTypeRef`） | 引用 `workspace.scclabs.dev/v1alpha1` 的集群级 `InstanceType`，在内存中展开规格与调度约束，`status.instanceType` 回写生效机型 |
 | 模型缓存直挂（`modelMounts`） | 引用 `modelhub.scclabs.dev/v1alpha1` 的 `ModelCache`，解析 `status.mountSpec`（回退 `spec.sharedFilesystem.pvcName`）为只读 worker 挂载；默认仅限同命名空间，可通过 `--allowed-model-namespaces` 放行指定跨命名空间挂载 |
