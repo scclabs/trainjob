@@ -10,7 +10,7 @@
 
 ```bash
 helm upgrade --install trainjob oci://ghcr.io/scclabs/charts/trainjob \
-  --version 0.3.5 \
+  --version 0.4.1 \
   --namespace trainjob-system --create-namespace \
   --set ingress.host=trainjob.example.com
 ```
@@ -19,7 +19,7 @@ helm upgrade --install trainjob oci://ghcr.io/scclabs/charts/trainjob \
 
 ```bash
 helm upgrade --install trainjob oci://ghcr.io/scclabs/charts/trainjob \
-  --version 0.3.5 \
+  --version 0.4.1 \
   --namespace trainjob-system --create-namespace \
   --set webhook.enabled=false --set ingress.enabled=false
 ```
@@ -70,7 +70,7 @@ helm upgrade --install nodehealth oci://ghcr.io/scclabs/charts/nodehealth \
   --namespace nodehealth-system --create-namespace
 ```
 
-- **自动闭环上报**：启用 `controller.enableNodeReporting: true`（默认开启）时，`trainjob` 在最先失败容器摘要命中灰故障特征（如 `NCCL watchdog timeout`、ECC、Xid、RDMA 错误）或用户通过 `report-worker` / `report-node` 注解摘除节点时，会自动创建 `Suspected` `NodeReport`。
+- **自动闭环上报**：启用 `controller.enableNodeReporting: true`（默认开启）时，`trainjob` 在最先失败容器摘要命中灰故障特征（如 `NCCL watchdog timeout`、ECC、Xid、RDMA 错误）或用户通过 `report-worker` / `report-node` 注解摘除节点（`0.4.1`+）时，会自动创建 `Suspected` `NodeReport`。
 - **确定性隔离**：`nodehealth` 监听 `controller.unhealthyConditions`（默认 `GPUXidError=True,RDMALinkDown=True,GPUHealthy=False`），在不超过 `maxUnhealthyPercent` 时打上 `scclabs.dev/node-unhealthy=true:NoSchedule`。
 - **疑似聚合与主动诊断**：同一节点在 `aggregationWindow`（默认 `30m`）内收到至少 `minDistinctTasks`（默认 `2`）个不同任务的 `Suspected` `NodeReport` 时，打临时污点 `scclabs.dev/node-suspected=true:NoSchedule`，并通过 `NodeAffinity` 等待在跑 GPU 释放后启动诊断 Job；不达标则升级为永久隔离。
 - **与 `trainjob` 联动**：在 `trainjob` values 中配置 `controller.unhealthyNodeTaints: "scclabs.dev/node-unhealthy"`（勿配 `node-suspected`）。同时建议在 Kueue 开启 `waitForPodsReady`（参见 [`examples/kueue/kueue-wait-for-pods-ready.yaml`](../examples/kueue/kueue-wait-for-pods-ready.yaml)）。
