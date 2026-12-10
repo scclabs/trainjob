@@ -18,6 +18,7 @@ package notify
 
 import (
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -48,6 +49,55 @@ func TestValidateWebhookURLSSRF(t *testing.T) {
 	if err := ValidateWebhookURL("https://hooks.example.com/hook", []string{"hooks.example.com"}); err != nil {
 		t.Fatalf("expected allowlisted host to pass, got %v", err)
 	}
+	// DNS rebinding / private IP checks.
+	if err := ValidateResolvedIP(net.ParseIP("169.254.169.254"), true); err == nil {
+		t.Fatalf("expected metadata IP to remain blocked even when allowPrivate=true")
+	}
+	if err := ValidateResolvedIP(net.ParseIP("127.0.0.1"), false); err == nil {
+		t.Fatalf("expected loopback IP to be blocked when allowPrivate=false")
+	}
+	if err := ValidateResolvedIP(net.ParseIP("10.0.0.5"), false); err == nil {
+		t.Fatalf("expected RFC1918 IP to be blocked when allowPrivate=false")
+	}
+	if err := ValidateResolvedIP(net.ParseIP("10.0.0.5"), true); err != nil {
+		t.Fatalf("expected RFC1918 IP to pass when allowPrivate=true, got %v", err)
+	}
+}
+
+func TestNotifierBlocksRedirects(t *testing.T) {
+	var targetHits atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		targetHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL, http.StatusFound)
+	}))
+	defer redirector.Close()
+
+	hc := newSafeHTTPClient(true, nil)
+	resp, err := hc.Get(redirector.URL)
+	if err != nil {
+		t.Fatalf("expected non-followed 302 response, got error: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusFound {
+		t.Fatalf("expected 302, got %d", resp.StatusCode)
+	}
+	if targetHits.Load() != 0 {
+		t.Fatalf("expected redirect target to never be contacted, got %d hits", targetHits.Load())
+	}
+}
+
+func FuzzValidateWebhookURL(f *testing.F) {
+	f.Add("https://hooks.example.com/notify")
+	f.Add("http://169.254.169.254/latest/meta-data")
+	f.Add("http://127.0.0.1:8080")
+	f.Fuzz(func(_ *testing.T, raw string) {
+		_ = ValidateWebhookURL(raw, nil)
+	})
 }
 
 func TestNotifierDeliveryAndDedup(t *testing.T) {
@@ -73,8 +123,9 @@ func TestNotifierDeliveryAndDedup(t *testing.T) {
 	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sec).Build()
 
 	n := New(Config{
-		Reader: fakeClient,
-		Log:    logr.Discard(),
+		AllowPrivateIPs: true,
+		Reader:          fakeClient,
+		Log:             logr.Discard(),
 	})
 	ctx := t.Context()
 	go func() { _ = n.Start(ctx) }()

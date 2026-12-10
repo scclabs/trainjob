@@ -237,11 +237,55 @@ func mergeTemplate(tmpl, override *trainjobv1alpha1.TrainTaskSpec) trainjobv1alp
 	if ov.TTLSecondsAfterFinished != nil {
 		out.TTLSecondsAfterFinished = ov.TTLSecondsAfterFinished
 	}
+	if len(ov.ConfigMounts) > 0 {
+		out.ConfigMounts = ov.ConfigMounts
+	}
+	if len(ov.ScratchMounts) > 0 {
+		out.ScratchMounts = ov.ScratchMounts
+	}
+	if len(ov.InitContainers) > 0 {
+		out.InitContainers = ov.InitContainers
+	}
+	if ov.Topology != nil {
+		out.Topology = ov.Topology.DeepCopy()
+	}
+	if ov.Checkpoint != nil {
+		out.Checkpoint = ov.Checkpoint.DeepCopy()
+	}
+	if ov.ServiceAccountName != "" {
+		out.ServiceAccountName = ov.ServiceAccountName
+	}
+	if ov.RuntimeClassName != "" {
+		out.RuntimeClassName = ov.RuntimeClassName
+	}
+	if ov.Notifications != nil {
+		out.Notifications = ov.Notifications.DeepCopy()
+	}
 	mergeFaultTolerance(&out.FaultTolerance, &ov.FaultTolerance)
 	return *out
 }
 
+func isDefaultFaultTolerance(ft *trainjobv1alpha1.FaultTolerance) bool {
+	if ft == nil {
+		return true
+	}
+	defaultPreempt := ft.MaxPreemptions == nil || *ft.MaxPreemptions == 40
+	defaultNodeFail := ft.MaxNodeFailures == nil || *ft.MaxNodeFailures == 20
+	return ft.AutoRestart &&
+		(ft.MaxRestarts == 0 || ft.MaxRestarts == 10) &&
+		defaultPreempt &&
+		defaultNodeFail &&
+		(ft.QueueTimeoutSeconds == 0 || ft.QueueTimeoutSeconds == 86400) &&
+		(ft.MaxRuntimeSeconds == 0 || ft.MaxRuntimeSeconds == 604800) &&
+		ft.StallDetection == nil
+}
+
 func mergeFaultTolerance(dst, src *trainjobv1alpha1.FaultTolerance) {
+	// Guard against Kubernetes CRD defaulting on member.spec overwriting an explicit
+	// template faultTolerance (e.g. template.faultTolerance.autoRestart=false).
+	if !dst.AutoRestart && isDefaultFaultTolerance(src) {
+		return
+	}
 	if src.AutoRestart {
 		dst.AutoRestart = true
 	}
@@ -261,6 +305,9 @@ func mergeFaultTolerance(dst, src *trainjobv1alpha1.FaultTolerance) {
 	}
 	if src.MaxRuntimeSeconds > 0 {
 		dst.MaxRuntimeSeconds = src.MaxRuntimeSeconds
+	}
+	if src.StallDetection != nil {
+		dst.StallDetection = src.StallDetection.DeepCopy()
 	}
 }
 

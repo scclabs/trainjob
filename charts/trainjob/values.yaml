@@ -74,16 +74,30 @@ controller:
   unhealthyNodeTaints: ""
   # Submit Suspected NodeReports to nodehealth.scclabs.dev on grey faults / user worker reports.
   enableNodeReporting: true
+  # Enable workspace.scclabs.dev InstanceType resolution and watch (set false for standalone clusters).
+  enableWorkspaceIntegration: true
+  # Enable modelhub.scclabs.dev ModelCache resolution and watch (set false for standalone clusters).
+  enableModelHubIntegration: true
   # Global webhook URL receiving TrainTask lifecycle notifications; empty disables.
   notificationWebhookURL: ""
   # Comma-separated lifecycle events sent to the global webhook; empty uses defaults.
   notificationEvents: ""
   # Comma-separated hostnames permitted for webhook notifications.
   notificationAllowedHosts: ""
+  # Permit webhook delivery to private/loopback IPs (e.g. in-cluster relay services); metadata IPs stay blocked.
+  notificationAllowPrivateIPs: false
+  # Grant optional ClusterRole read access to Secrets for per-task spec.notifications.webhookSecretRef.
+  # Disabled by default to uphold least-privilege RBAC.
+  allowPerTaskNotificationSecrets: false
   # Emit structured audit log records for every closed metering segment and guard deletion with a finalizer.
   meteringAuditLog: false
   # Optional HTTP endpoint receiving closed metering segment billing records.
   meteringWebhookURL: ""
+  # Expose per-task metered gauges; set false on very large clusters for O(namespaces) Prometheus cardinality.
+  enablePerTaskMetrics: true
+  # Horizontal sharding across replicas (shardCount=1 disables sharding).
+  shardCount: 1
+  shardID: 0
   # Kubernetes API client rate limits and per-controller concurrency.
   kubeAPIQPS: 50
   kubeAPIBurst: 100
@@ -96,6 +110,10 @@ controller:
 ui:
   enabled: true
   port: 8082
+  # Optional Bearer token required for /api/* requests.
+  authToken: ""
+  # Optional comma-separated namespaces visible in the dashboard.
+  allowedNamespaces: ""
 
 metrics:
   enabled: true
