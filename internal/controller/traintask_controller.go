@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"hash/fnv"
 	"slices"
 	"strconv"
 	"strings"
@@ -51,6 +52,7 @@ import (
 	"github.com/scclabs/trainjob/internal/metrics"
 	"github.com/scclabs/trainjob/internal/notify"
 	"github.com/scclabs/trainjob/internal/render"
+	"github.com/scclabs/trainjob/pkg/naming"
 )
 
 const (
@@ -112,6 +114,14 @@ type TrainTaskReconciler struct {
 
 	// DisableNodeReporting turns off automatic/manual NodeReport submission.
 	DisableNodeReporting bool
+	// DisableWorkspaceIntegration decouples workspace.scclabs.dev InstanceType resolution and watch.
+	DisableWorkspaceIntegration bool
+	// DisableModelHubIntegration decouples modelhub.scclabs.dev ModelCache resolution and watch.
+	DisableModelHubIntegration bool
+
+	// ShardCount and ShardID enable horizontal multi-replica sharding by TrainTask key hash.
+	ShardCount int
+	ShardID    int
 
 	// LogTimestampReader reads worker container log timestamps for active stall detection.
 	LogTimestampReader LogTimestampReader
@@ -144,7 +154,6 @@ type TrainTaskReconciler struct {
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=pods/log,verbs=get
-// +kubebuilder:rbac:groups="",resources=secrets,verbs=get
 // +kubebuilder:rbac:groups="",resources=nodes,verbs=get;list;watch
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
@@ -155,6 +164,10 @@ type TrainTaskReconciler struct {
 // Reconcile drives one TrainTask through its lifecycle with a single status persistence point.
 func (r *TrainTaskReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
+
+	if !r.ownsShard(req.Namespace, req.Name) {
+		return ctrl.Result{}, nil
+	}
 
 	var task trainjobv1alpha1.TrainTask
 	if err := r.Get(ctx, req.NamespacedName, &task); err != nil {
@@ -191,7 +204,8 @@ func (r *TrainTaskReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	}
 
 	now := r.now()
-	origStatus := task.Status.DeepCopy()
+	origTask := task.DeepCopy()
+	origStatus := origTask.Status.DeepCopy()
 
 	// Spec-mutating actions (stop when running, continue when suspended, rerun)
 	// update spec first; pure status actions (continue from Failed/Succeeded,
@@ -600,7 +614,7 @@ func (r *TrainTaskReconciler) observeRound(ctx context.Context, task *trainjobv1
 		return r.finishRound(ctx, task, round, now, failed, "", delta), nil
 	}
 	if stalled, summary, stallRequeue := r.checkStall(ctx, task, pods, now); stalled {
-		task.Status.LastFailureSummary = summary
+		task.Status.LastFailureSummary = naming.RedactSecrets(summary)
 		if cfg := task.Spec.FaultTolerance.StallDetection; cfg != nil && cfg.Action == "Fail" {
 			r.endRun(task, now, trainjobv1alpha1.ReasonStallDetected, delta)
 			task.Status.Message = "失败：检测到训练僵死，任务终止"
@@ -1155,7 +1169,7 @@ func (r *TrainTaskReconciler) enrichTerminalFailure(ctx context.Context, task *t
 	}
 	summary, firstNode := extractFirstFailure(pods)
 	if summary != "" {
-		task.Status.LastFailureSummary = summary
+		task.Status.LastFailureSummary = naming.RedactSecrets(summary)
 	}
 	if r.excludeUnhealthyPodNodes(ctx, task, pods, now, delta) {
 		return trainjobv1alpha1.ReasonNodeFailure
@@ -1225,7 +1239,7 @@ func (r *TrainTaskReconciler) detectWorkerFailure(ctx context.Context, task *tra
 	if hasExitFailure {
 		summary, firstNode = extractFirstFailure(pods)
 		if summary != "" {
-			task.Status.LastFailureSummary = summary
+			task.Status.LastFailureSummary = naming.RedactSecrets(summary)
 		}
 	}
 
@@ -1615,19 +1629,34 @@ func (r *TrainTaskReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			builder.WithPredicates(r.nodeHealthTransitionPredicate())).
 		WithOptions(ctrlcontroller.Options{MaxConcurrentReconciles: workers})
 
-	if _, err := mgr.GetRESTMapper().RESTMapping(render.InstanceTypeGVK.GroupKind()); err == nil {
-		flavor := &unstructured.Unstructured{}
-		flavor.SetGroupVersionKind(render.InstanceTypeGVK)
-		b = b.Watches(flavor, handler.EnqueueRequestsFromMapFunc(r.tasksForInstanceType),
-			builder.WithPredicates(predicate.GenerationChangedPredicate{}))
+	if !r.DisableWorkspaceIntegration {
+		if _, err := mgr.GetRESTMapper().RESTMapping(render.InstanceTypeGVK.GroupKind()); err == nil {
+			flavor := &unstructured.Unstructured{}
+			flavor.SetGroupVersionKind(render.InstanceTypeGVK)
+			b = b.Watches(flavor, handler.EnqueueRequestsFromMapFunc(r.tasksForInstanceType),
+				builder.WithPredicates(predicate.GenerationChangedPredicate{}))
+		}
 	}
-	if _, err := mgr.GetRESTMapper().RESTMapping(ModelCacheGVK.GroupKind()); err == nil {
-		cache := &unstructured.Unstructured{}
-		cache.SetGroupVersionKind(ModelCacheGVK)
-		b = b.Watches(cache, handler.EnqueueRequestsFromMapFunc(r.tasksForModelCache),
-			builder.WithPredicates(modelCacheEventPredicate()))
+	if !r.DisableModelHubIntegration {
+		if _, err := mgr.GetRESTMapper().RESTMapping(ModelCacheGVK.GroupKind()); err == nil {
+			cache := &unstructured.Unstructured{}
+			cache.SetGroupVersionKind(ModelCacheGVK)
+			b = b.Watches(cache, handler.EnqueueRequestsFromMapFunc(r.tasksForModelCache),
+				builder.WithPredicates(modelCacheEventPredicate()))
+		}
 	}
 	return b.Named("traintask").Complete(r)
+}
+
+func (r *TrainTaskReconciler) ownsShard(namespace, name string) bool {
+	if r.ShardCount <= 1 {
+		return true
+	}
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(namespace))
+	_, _ = h.Write([]byte{'/'})
+	_, _ = h.Write([]byte(name))
+	return int(h.Sum32()%uint32(r.ShardCount)) == r.ShardID
 }
 
 func (r *TrainTaskReconciler) mapJobSetToTask(ctx context.Context, obj client.Object) []reconcile.Request {

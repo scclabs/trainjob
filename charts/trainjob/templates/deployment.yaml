@@ -74,6 +74,8 @@ spec:
             - {{ printf "--unhealthy-node-taints=%s" .Values.controller.unhealthyNodeTaints | quote }}
             {{- end }}
             - --enable-node-reporting={{ if hasKey .Values.controller "enableNodeReporting" }}{{ .Values.controller.enableNodeReporting }}{{ else }}true{{ end }}
+            - --enable-workspace-integration={{ if hasKey .Values.controller "enableWorkspaceIntegration" }}{{ .Values.controller.enableWorkspaceIntegration }}{{ else }}true{{ end }}
+            - --enable-modelhub-integration={{ if hasKey .Values.controller "enableModelHubIntegration" }}{{ .Values.controller.enableModelHubIntegration }}{{ else }}true{{ end }}
             {{- if .Values.controller.notificationWebhookURL }}
             - {{ printf "--notification-webhook-url=%s" .Values.controller.notificationWebhookURL | quote }}
             {{- end }}
@@ -83,10 +85,14 @@ spec:
             {{- if .Values.controller.notificationAllowedHosts }}
             - {{ printf "--notification-allowed-hosts=%s" .Values.controller.notificationAllowedHosts | quote }}
             {{- end }}
+            - --notification-allow-private-ips={{ .Values.controller.notificationAllowPrivateIPs | default false }}
             - --metering-audit-log={{ .Values.controller.meteringAuditLog | default false }}
             {{- if .Values.controller.meteringWebhookURL }}
             - {{ printf "--metering-webhook-url=%s" .Values.controller.meteringWebhookURL | quote }}
             {{- end }}
+            - --enable-per-task-metrics={{ if hasKey .Values.controller "enablePerTaskMetrics" }}{{ .Values.controller.enablePerTaskMetrics }}{{ else }}true{{ end }}
+            - --shard-count={{ .Values.controller.shardCount | default 1 }}
+            - --shard-id={{ .Values.controller.shardID | default 0 }}
             - --kube-api-qps={{ .Values.controller.kubeAPIQPS | default 50 }}
             - --kube-api-burst={{ .Values.controller.kubeAPIBurst | default 100 }}
             - --concurrent-traintask-reconciles={{ .Values.controller.concurrentTrainTaskReconciles | default 16 }}
@@ -100,6 +106,12 @@ spec:
             {{- end }}
             {{- if .Values.ui.enabled }}
             - --ui-bind-address=:{{ .Values.ui.port }}
+            {{- if .Values.ui.authToken }}
+            - {{ printf "--ui-auth-token=%s" .Values.ui.authToken | quote }}
+            {{- end }}
+            {{- if .Values.ui.allowedNamespaces }}
+            - {{ printf "--ui-allowed-namespaces=%s" .Values.ui.allowedNamespaces | quote }}
+            {{- end }}
             {{- else }}
             - --ui-bind-address=
             {{- end }}

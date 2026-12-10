@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"container/list"
 	"context"
 	"fmt"
 	"io"
@@ -31,6 +32,12 @@ import (
 	"github.com/scclabs/trainjob/internal/render"
 )
 
+const (
+	stallLRUCapacity      = 4096
+	stallLogProbeTimeout  = 2 * time.Second
+	nodeCircuitOpenWindow = 30 * time.Second
+)
+
 // LogTimestampReader fetches the timestamp of the latest log line produced by a pod container.
 type LogTimestampReader interface {
 	LastLogTimestamp(ctx context.Context, namespace, podName, container string) (time.Time, bool, error)
@@ -41,18 +48,21 @@ type KubeLogTimestampReader struct {
 	Client kubernetes.Interface
 }
 
-// LastLogTimestamp requests the single most recent log line with RFC3339 timestamps.
+// LastLogTimestamp requests the single most recent log line with RFC3339 timestamps
+// under a strict 2s timeout so an unresponsive kubelet never stalls reconcile workers.
 func (k *KubeLogTimestampReader) LastLogTimestamp(ctx context.Context, namespace, podName, container string) (time.Time, bool, error) {
 	if k == nil || k.Client == nil {
 		return time.Time{}, false, nil
 	}
+	probeCtx, cancel := context.WithTimeout(ctx, stallLogProbeTimeout)
+	defer cancel()
 	tail := int64(1)
 	req := k.Client.CoreV1().Pods(namespace).GetLogs(podName, &corev1.PodLogOptions{
 		Container:  container,
 		TailLines:  &tail,
 		Timestamps: true,
 	})
-	stream, err := req.Stream(ctx)
+	stream, err := req.Stream(probeCtx)
 	if err != nil {
 		return time.Time{}, false, err
 	}
@@ -77,23 +87,36 @@ func (k *KubeLogTimestampReader) LastLogTimestamp(ctx context.Context, namespace
 }
 
 type stallProbeEntry struct {
+	taskKey    string
 	roundKey   string
 	lastProbed time.Time
 	lastActive time.Time
 }
 
+// stallTracker is a bounded O(1) LRU cache for stall probe state plus a per-node
+// short-circuit breaker to avoid repeated timeouts against unresponsive kubelets.
 type stallTracker struct {
-	mu      sync.Mutex
-	entries map[string]stallProbeEntry
+	mu           sync.Mutex
+	entries      map[string]*list.Element
+	lru          *list.List
+	nodeCoolDown map[string]time.Time
 }
 
 func (s *stallTracker) get(taskKey, roundKey string) (stallProbeEntry, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	e, ok := s.entries[taskKey]
-	if !ok || e.roundKey != roundKey {
+	if s.entries == nil {
 		return stallProbeEntry{}, false
 	}
+	elem, ok := s.entries[taskKey]
+	if !ok {
+		return stallProbeEntry{}, false
+	}
+	e := elem.Value.(stallProbeEntry)
+	if e.roundKey != roundKey {
+		return stallProbeEntry{}, false
+	}
+	s.lru.MoveToFront(elem)
 	return e, true
 }
 
@@ -101,18 +124,60 @@ func (s *stallTracker) set(taskKey string, e stallProbeEntry) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.entries == nil {
-		s.entries = make(map[string]stallProbeEntry, 64)
+		s.entries = make(map[string]*list.Element, 64)
+		s.lru = list.New()
 	}
-	if len(s.entries) > 2048 {
-		clear(s.entries)
+	e.taskKey = taskKey
+	if elem, ok := s.entries[taskKey]; ok {
+		elem.Value = e
+		s.lru.MoveToFront(elem)
+		return
 	}
-	s.entries[taskKey] = e
+	if s.lru.Len() >= stallLRUCapacity {
+		if oldest := s.lru.Back(); oldest != nil {
+			s.lru.Remove(oldest)
+			delete(s.entries, oldest.Value.(stallProbeEntry).taskKey)
+		}
+	}
+	s.entries[taskKey] = s.lru.PushFront(e)
 }
 
 func (s *stallTracker) delete(taskKey string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.entries, taskKey)
+	if elem, ok := s.entries[taskKey]; ok {
+		s.lru.Remove(elem)
+		delete(s.entries, taskKey)
+	}
+}
+
+func (s *stallTracker) isNodeOpen(node string, now time.Time) bool {
+	if node == "" {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	until, ok := s.nodeCoolDown[node]
+	if !ok {
+		return false
+	}
+	if now.After(until) {
+		delete(s.nodeCoolDown, node)
+		return false
+	}
+	return true
+}
+
+func (s *stallTracker) tripNode(node string, now time.Time) {
+	if node == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.nodeCoolDown == nil {
+		s.nodeCoolDown = make(map[string]time.Time, 16)
+	}
+	s.nodeCoolDown[node] = now.Add(nodeCircuitOpenWindow)
 }
 
 func effectiveStallThreshold(spec *trainjobv1alpha1.StallDetectionSpec) time.Duration {
@@ -161,9 +226,12 @@ func (r *TrainTaskReconciler) checkStall(ctx context.Context, task *trainjobv1al
 	var anyFound bool
 	rank0 := selectRank0Pod(pods)
 	if rank0 != nil {
+		if r.stall.isNodeOpen(rank0.Spec.NodeName, now) {
+			return false, "", probeInterval
+		}
 		ts, ok, err := r.LogTimestampReader.LastLogTimestamp(ctx, task.Namespace, rank0.Name, render.NodeContainerName)
 		if err != nil {
-			// Transient kubelet/apiserver log errors must not kill a healthy run.
+			r.stall.tripNode(rank0.Spec.NodeName, now)
 			return false, "", probeInterval
 		}
 		if ok {
@@ -187,8 +255,12 @@ func (r *TrainTaskReconciler) checkStall(ctx context.Context, task *trainjobv1al
 			if rank0 != nil && p.Name == rank0.Name {
 				continue
 			}
+			if r.stall.isNodeOpen(p.Spec.NodeName, now) {
+				return false, "", probeInterval
+			}
 			ts, ok, err := r.LogTimestampReader.LastLogTimestamp(ctx, task.Namespace, p.Name, render.NodeContainerName)
 			if err != nil {
+				r.stall.tripNode(p.Spec.NodeName, now)
 				return false, "", probeInterval
 			}
 			if ok && ts.After(refTime) {

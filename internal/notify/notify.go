@@ -82,22 +82,26 @@ type Config struct {
 	GlobalWebhookURL string
 	GlobalEvents     []string
 	AllowedHosts     []string
-	Reader           client.Reader
-	HTTPClient       *http.Client
-	Log              logr.Logger
-	QueueSize        int
-	Now              func() time.Time
+	// AllowPrivateIPs permits delivery to RFC1918/loopback targets (e.g. in-cluster
+	// notification relay services). Cloud metadata link-local IPs are always blocked.
+	AllowPrivateIPs bool
+	Reader          client.Reader
+	HTTPClient      *http.Client
+	Log             logr.Logger
+	QueueSize       int
+	Now             func() time.Time
 }
 
 // Notifier dispatches TrainTask lifecycle webhooks off the reconcile critical path.
 type Notifier struct {
-	globalURL    string
-	globalEvents []string
-	allowedHosts []string
-	reader       client.Reader
-	httpClient   *http.Client
-	log          logr.Logger
-	now          func() time.Time
+	globalURL       string
+	globalEvents    []string
+	allowedHosts    []string
+	allowPrivateIPs bool
+	reader          client.Reader
+	httpClient      *http.Client
+	log             logr.Logger
+	now             func() time.Time
 
 	ch      chan deliveryJob
 	dedupMu sync.Mutex
@@ -117,23 +121,64 @@ func New(cfg Config) *Notifier {
 	}
 	httpClient := cfg.HTTPClient
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: defaultHTTPTimeout}
+		httpClient = newSafeHTTPClient(cfg.AllowPrivateIPs, cfg.AllowedHosts)
 	}
 	nowFn := cfg.Now
 	if nowFn == nil {
 		nowFn = time.Now
 	}
 	return &Notifier{
-		globalURL:    strings.TrimSpace(cfg.GlobalWebhookURL),
-		globalEvents: events,
-		allowedHosts: cfg.AllowedHosts,
-		reader:       cfg.Reader,
-		httpClient:   httpClient,
-		log:          cfg.Log,
-		now:          nowFn,
-		ch:           make(chan deliveryJob, qSize),
-		seen:         make(map[string]struct{}, 256),
-		order:        make([]string, 0, 256),
+		globalURL:       strings.TrimSpace(cfg.GlobalWebhookURL),
+		globalEvents:    events,
+		allowedHosts:    cfg.AllowedHosts,
+		allowPrivateIPs: cfg.AllowPrivateIPs,
+		reader:          cfg.Reader,
+		httpClient:      httpClient,
+		log:             cfg.Log,
+		now:             nowFn,
+		ch:              make(chan deliveryJob, qSize),
+		seen:            make(map[string]struct{}, 256),
+		order:           make([]string, 0, 256),
+	}
+}
+
+func newSafeHTTPClient(allowPrivateIPs bool, allowedHosts []string) *http.Client {
+	dialer := &net.Dialer{Timeout: defaultHTTPTimeout, KeepAlive: 30 * time.Second}
+	transport := &http.Transport{
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+			if err != nil {
+				return nil, err
+			}
+			hostAllowed := isHostAllowlisted(host, allowedHosts)
+			var lastErr error
+			for _, ipAddr := range ips {
+				if err := ValidateResolvedIP(ipAddr.IP, allowPrivateIPs || hostAllowed); err != nil {
+					lastErr = err
+					continue
+				}
+				return dialer.DialContext(ctx, network, net.JoinHostPort(ipAddr.IP.String(), port))
+			}
+			if lastErr != nil {
+				return nil, lastErr
+			}
+			return nil, fmt.Errorf("no valid IP resolved for host %q", host)
+		},
+		MaxIdleConns:        32,
+		IdleConnTimeout:     60 * time.Second,
+		TLSHandshakeTimeout: defaultHTTPTimeout,
+	}
+	return &http.Client{
+		Timeout:   defaultHTTPTimeout,
+		Transport: transport,
+		// Never follow 3xx redirects to prevent redirect-based SSRF to metadata IPs.
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
 	}
 }
 
@@ -227,12 +272,22 @@ func (n *Notifier) markSeen(key string) bool {
 	return true
 }
 
-// Start drains queued notification jobs until ctx is cancelled.
+// Start drains queued notification jobs until ctx is cancelled, then performs
+// a bounded graceful drain of remaining buffered notifications.
 func (n *Notifier) Start(ctx context.Context) error {
 	for {
 		select {
 		case <-ctx.Done():
-			return nil
+			drainCtx, cancel := context.WithTimeout(context.Background(), defaultHTTPTimeout)
+			defer cancel()
+			for {
+				select {
+				case job := <-n.ch:
+					n.deliver(drainCtx, job)
+				default:
+					return nil
+				}
+			}
 		case job := <-n.ch:
 			n.deliver(ctx, job)
 		}
@@ -253,7 +308,7 @@ func (n *Notifier) deliver(ctx context.Context, job deliveryJob) {
 		}
 		target = strings.TrimSpace(string(sec.Data[job.secretKey]))
 	}
-	if err := ValidateWebhookURL(target, n.allowedHosts); err != nil {
+	if err := ValidateWebhookURLWithPolicy(target, n.allowedHosts, n.allowPrivateIPs); err != nil {
 		n.log.Error(err, "Rejected notification webhook URL for TrainTask",
 			"namespace", job.payload.Namespace, "trainTask", job.payload.Task)
 		return
@@ -299,6 +354,11 @@ func (n *Notifier) deliver(ctx context.Context, job deliveryJob) {
 // ValidateWebhookURL ensures target is an http(s) URL, blocks cloud metadata / link-local
 // addresses to mitigate SSRF, and enforces AllowedHosts when configured.
 func ValidateWebhookURL(raw string, allowedHosts []string) error {
+	return ValidateWebhookURLWithPolicy(raw, allowedHosts, false)
+}
+
+// ValidateWebhookURLWithPolicy validates a webhook URL under an explicit private-IP policy.
+func ValidateWebhookURLWithPolicy(raw string, allowedHosts []string, allowPrivateIPs bool) error {
 	if raw == "" {
 		return fmt.Errorf("webhook URL is empty")
 	}
@@ -316,17 +376,40 @@ func ValidateWebhookURL(raw string, allowedHosts []string) error {
 	if host == "metadata.google.internal" || host == "metadata.goog" {
 		return fmt.Errorf("webhook host %q is blocked", host)
 	}
-	if ip := net.ParseIP(host); ip != nil {
-		if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
-			return fmt.Errorf("webhook IP %q is blocked", host)
-		}
-	}
-	if len(allowedHosts) > 0 && !slices.ContainsFunc(allowedHosts, func(h string) bool {
-		return strings.EqualFold(strings.TrimSpace(h), host)
-	}) {
+	hostAllowed := isHostAllowlisted(host, allowedHosts)
+	if len(allowedHosts) > 0 && !hostAllowed {
 		return fmt.Errorf("webhook host %q is not in allowed hosts", host)
 	}
+	if ip := net.ParseIP(host); ip != nil {
+		if err := ValidateResolvedIP(ip, allowPrivateIPs || hostAllowed); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// ValidateResolvedIP checks an IP resolved by DNS before opening a TCP connection
+// (preventing DNS rebinding attacks against cloud metadata or internal networks).
+func ValidateResolvedIP(ip net.IP, allowPrivate bool) error {
+	if ip == nil {
+		return fmt.Errorf("resolved IP is nil")
+	}
+	if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() {
+		return fmt.Errorf("webhook IP %q is blocked", ip.String())
+	}
+	if !allowPrivate && (ip.IsLoopback() || ip.IsPrivate()) {
+		return fmt.Errorf("webhook private/loopback IP %q is blocked", ip.String())
+	}
+	return nil
+}
+
+func isHostAllowlisted(host string, allowedHosts []string) bool {
+	if len(allowedHosts) == 0 {
+		return false
+	}
+	return slices.ContainsFunc(allowedHosts, func(h string) bool {
+		return strings.EqualFold(strings.TrimSpace(h), host)
+	})
 }
 
 func matchesEvent(allowed []string, event string) bool {

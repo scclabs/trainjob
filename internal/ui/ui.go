@@ -20,6 +20,7 @@ package ui
 
 import (
 	"context"
+	"crypto/subtle"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -48,6 +49,9 @@ var emptyStringSlice = []string{}
 type Config struct {
 	DefaultQueueName    string
 	EnforceDefaultQueue bool
+	Store               *Store
+	AuthToken           string
+	AllowedNamespaces   []string
 	Now                 func() time.Time
 }
 
@@ -80,29 +84,48 @@ func HandlerWithConfig(c client.Reader, cfg Config) http.Handler {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
 	})
+	allowedNS := make(map[string]bool, len(cfg.AllowedNamespaces))
+	for _, ns := range cfg.AllowedNamespaces {
+		if trimmed := strings.TrimSpace(ns); trimmed != "" {
+			allowedNS[trimmed] = true
+		}
+	}
+	requireAuth := func(w http.ResponseWriter, r *http.Request) bool {
+		if cfg.AuthToken == "" {
+			return true
+		}
+		got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if subtle.ConstantTimeCompare([]byte(got), []byte(cfg.AuthToken)) != 1 {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="trainjob-ui"`)
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return false
+		}
+		return true
+	}
+
 	mux.HandleFunc("/api/tasks", func(w http.ResponseWriter, r *http.Request) {
-		if !requireReadMethod(w, r) {
+		if !requireReadMethod(w, r) || !requireAuth(w, r) {
 			return
 		}
-		writeTasks(w, r, c, cfg)
+		writeTasks(w, r, c, cfg, allowedNS)
 	})
 	mux.HandleFunc("/api/tasks/", func(w http.ResponseWriter, r *http.Request) {
-		if !requireReadMethod(w, r) {
+		if !requireReadMethod(w, r) || !requireAuth(w, r) {
 			return
 		}
-		writeTaskDetail(w, r, c, cfg)
+		writeTaskDetail(w, r, c, cfg, allowedNS)
 	})
 	mux.HandleFunc("/api/groups", func(w http.ResponseWriter, r *http.Request) {
-		if !requireReadMethod(w, r) {
+		if !requireReadMethod(w, r) || !requireAuth(w, r) {
 			return
 		}
-		writeGroups(w, r, c, cfg)
+		writeGroups(w, r, c, cfg, allowedNS)
 	})
 	mux.HandleFunc("/api/benchmarks", func(w http.ResponseWriter, r *http.Request) {
-		if !requireReadMethod(w, r) {
+		if !requireReadMethod(w, r) || !requireAuth(w, r) {
 			return
 		}
-		writeBenchmarks(w, r, c, cfg)
+		writeBenchmarks(w, r, c, cfg, allowedNS)
 	})
 	return mux
 }
@@ -126,8 +149,11 @@ func setSecurityHeaders(w http.ResponseWriter) {
 type Server struct {
 	Addr                string
 	Reader              client.Reader
+	Store               *Store
 	DefaultQueueName    string
 	EnforceDefaultQueue bool
+	AuthToken           string
+	AllowedNamespaces   []string
 	Log                 logr.Logger
 }
 
@@ -141,6 +167,9 @@ func (s *Server) Start(ctx context.Context) error {
 		Handler: HandlerWithConfig(s.Reader, Config{
 			DefaultQueueName:    s.DefaultQueueName,
 			EnforceDefaultQueue: s.EnforceDefaultQueue,
+			Store:               s.Store,
+			AuthToken:           s.AuthToken,
+			AllowedNamespaces:   s.AllowedNamespaces,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
@@ -267,12 +296,39 @@ func buildTaskView(t *trainjobv1alpha1.TrainTask, now time.Time, renderOpts rend
 	return v
 }
 
-func writeTasks(w http.ResponseWriter, r *http.Request, c client.Reader, cfg Config) {
-	var list trainjobv1alpha1.TrainTaskList
+func writeTasks(w http.ResponseWriter, r *http.Request, c client.Reader, cfg Config, allowedNS map[string]bool) {
 	q := r.URL.Query()
 	filterNS := strings.TrimSpace(q.Get("namespace"))
 	filterPhase := strings.TrimSpace(q.Get("phase"))
 	filterQueue := strings.TrimSpace(q.Get("queue"))
+	offset := parseNonNegInt(q.Get("offset"), 0)
+	limit := parseNonNegInt(q.Get("limit"), 0)
+
+	now := time.Now()
+	if cfg.Now != nil {
+		now = cfg.Now()
+	}
+
+	if cfg.Store != nil {
+		views, total, etag := cfg.Store.Query(now, filterNS, filterPhase, filterQueue, allowedNS, offset, limit)
+		if etag != "" && r.Header.Get("If-None-Match") == etag {
+			setSecurityHeaders(w)
+			w.Header().Set("ETag", etag)
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		if etag != "" {
+			w.Header().Set("ETag", etag)
+		}
+		writeJSON(w, tasksResponse{
+			GeneratedAt: now.UTC().Format(time.RFC3339),
+			Total:       total,
+			Tasks:       views,
+		})
+		return
+	}
+
+	var list trainjobv1alpha1.TrainTaskList
 	var listOpts []client.ListOption
 	if filterNS != "" {
 		listOpts = append(listOpts, client.InNamespace(filterNS))
@@ -280,10 +336,6 @@ func writeTasks(w http.ResponseWriter, r *http.Request, c client.Reader, cfg Con
 	if err := c.List(r.Context(), &list, listOpts...); err != nil {
 		http.Error(w, "failed to list tasks", http.StatusInternalServerError)
 		return
-	}
-	now := time.Now()
-	if cfg.Now != nil {
-		now = cfg.Now()
 	}
 
 	renderOpts := render.Options{
@@ -293,6 +345,9 @@ func writeTasks(w http.ResponseWriter, r *http.Request, c client.Reader, cfg Con
 	order := make([]int, 0, len(list.Items))
 	for i := range list.Items {
 		t := &list.Items[i]
+		if len(allowedNS) > 0 && !allowedNS[t.Namespace] {
+			continue
+		}
 		if filterPhase != "" && !strings.EqualFold(string(t.Status.Phase), filterPhase) {
 			continue
 		}
@@ -306,8 +361,6 @@ func writeTasks(w http.ResponseWriter, r *http.Request, c client.Reader, cfg Con
 	})
 
 	total := len(order)
-	offset := parseNonNegInt(q.Get("offset"), 0)
-	limit := parseNonNegInt(q.Get("limit"), 0)
 	if offset > len(order) {
 		order = nil
 	} else if offset > 0 {
@@ -346,11 +399,15 @@ type conditionView struct {
 	Message string `json:"message,omitempty"`
 }
 
-func writeTaskDetail(w http.ResponseWriter, r *http.Request, c client.Reader, cfg Config) {
+func writeTaskDetail(w http.ResponseWriter, r *http.Request, c client.Reader, cfg Config, allowedNS map[string]bool) {
 	rest := strings.TrimPrefix(r.URL.Path, "/api/tasks/")
 	ns, name, ok := strings.Cut(rest, "/")
 	if !ok || ns == "" || name == "" || strings.Contains(name, "/") {
 		http.Error(w, "invalid task path; expected /api/tasks/{namespace}/{name}", http.StatusBadRequest)
+		return
+	}
+	if len(allowedNS) > 0 && !allowedNS[ns] {
+		http.Error(w, "namespace not permitted", http.StatusForbidden)
 		return
 	}
 	var task trainjobv1alpha1.TrainTask
@@ -418,7 +475,7 @@ type groupsResponse struct {
 	Groups      []groupView `json:"groups"`
 }
 
-func writeGroups(w http.ResponseWriter, r *http.Request, c client.Reader, cfg Config) {
+func writeGroups(w http.ResponseWriter, r *http.Request, c client.Reader, cfg Config, allowedNS map[string]bool) {
 	var list trainjobv1alpha1.TrainTaskGroupList
 	var listOpts []client.ListOption
 	if ns := strings.TrimSpace(r.URL.Query().Get("namespace")); ns != "" {
@@ -435,10 +492,13 @@ func writeGroups(w http.ResponseWriter, r *http.Request, c client.Reader, cfg Co
 	slices.SortFunc(list.Items, func(a, b trainjobv1alpha1.TrainTaskGroup) int {
 		return b.CreationTimestamp.Compare(a.CreationTimestamp.Time)
 	})
-	views := make([]groupView, len(list.Items))
+	views := make([]groupView, 0, len(list.Items))
 	for i := range list.Items {
 		g := &list.Items[i]
-		views[i] = groupView{
+		if len(allowedNS) > 0 && !allowedNS[g.Namespace] {
+			continue
+		}
+		views = append(views, groupView{
 			Name:           g.Name,
 			Namespace:      g.Namespace,
 			Phase:          string(g.Status.Phase),
@@ -451,7 +511,7 @@ func writeGroups(w http.ResponseWriter, r *http.Request, c client.Reader, cfg Co
 			BestTrial:      g.Status.BestTrial,
 			TopTrials:      g.Status.TopTrials,
 			CreatedAt:      g.CreationTimestamp.UTC().Format(time.RFC3339),
-		}
+		})
 	}
 	writeJSON(w, groupsResponse{
 		GeneratedAt: now.UTC().Format(time.RFC3339),
@@ -476,7 +536,7 @@ type benchmarksResponse struct {
 	Benchmarks  []benchmarkView `json:"benchmarks"`
 }
 
-func writeBenchmarks(w http.ResponseWriter, r *http.Request, c client.Reader, cfg Config) {
+func writeBenchmarks(w http.ResponseWriter, r *http.Request, c client.Reader, cfg Config, allowedNS map[string]bool) {
 	var list trainjobv1alpha1.BenchmarkSuiteList
 	var listOpts []client.ListOption
 	if ns := strings.TrimSpace(r.URL.Query().Get("namespace")); ns != "" {
@@ -493,14 +553,17 @@ func writeBenchmarks(w http.ResponseWriter, r *http.Request, c client.Reader, cf
 	slices.SortFunc(list.Items, func(a, b trainjobv1alpha1.BenchmarkSuite) int {
 		return b.CreationTimestamp.Compare(a.CreationTimestamp.Time)
 	})
-	views := make([]benchmarkView, len(list.Items))
+	views := make([]benchmarkView, 0, len(list.Items))
 	for i := range list.Items {
 		b := &list.Items[i]
+		if len(allowedNS) > 0 && !allowedNS[b.Namespace] {
+			continue
+		}
 		res := b.Status.Results
 		if res == nil {
 			res = []trainjobv1alpha1.BenchmarkScaleResult{}
 		}
-		views[i] = benchmarkView{
+		views = append(views, benchmarkView{
 			Name:           b.Name,
 			Namespace:      b.Namespace,
 			Phase:          string(b.Status.Phase),
@@ -510,7 +573,7 @@ func writeBenchmarks(w http.ResponseWriter, r *http.Request, c client.Reader, cf
 			BestMetric:     b.Status.BestMetric,
 			Results:        res,
 			CreatedAt:      b.CreationTimestamp.UTC().Format(time.RFC3339),
-		}
+		})
 	}
 	writeJSON(w, benchmarksResponse{
 		GeneratedAt: now.UTC().Format(time.RFC3339),

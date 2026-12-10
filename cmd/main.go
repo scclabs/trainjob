@@ -102,11 +102,19 @@ func main() {
 	var unhealthyNodeConditions string
 	var unhealthyNodeTaints string
 	var enableNodeReporting bool
+	var enableWorkspaceIntegration bool
+	var enableModelHubIntegration bool
 	var notificationWebhookURL string
 	var notificationEvents string
 	var notificationAllowedHosts string
+	var notificationAllowPrivateIPs bool
 	var meteringAuditLog bool
 	var meteringWebhookURL string
+	var enablePerTaskMetrics bool
+	var uiAuthToken string
+	var uiAllowedNamespaces string
+	var shardCount int
+	var shardID int
 	var enableWebhook bool
 	var uiBindAddress string
 	var kubeAPIQPS float64
@@ -175,16 +183,32 @@ func main() {
 		"Comma-separated Node taint keys or key=value pairs marking a node unhealthy (e.g. 'scclabs.dev/node-unhealthy').")
 	flag.BoolVar(&enableNodeReporting, "enable-node-reporting", true,
 		"Submit Suspected NodeReports to nodehealth.scclabs.dev when grey faults or user worker reports occur.")
+	flag.BoolVar(&enableWorkspaceIntegration, "enable-workspace-integration", true,
+		"Enable workspace.scclabs.dev InstanceType resolution and watch.")
+	flag.BoolVar(&enableModelHubIntegration, "enable-modelhub-integration", true,
+		"Enable modelhub.scclabs.dev ModelCache resolution and watch.")
 	flag.StringVar(&notificationWebhookURL, "notification-webhook-url", "",
 		"Global webhook URL receiving TrainTask lifecycle notifications; empty disables global webhook.")
 	flag.StringVar(&notificationEvents, "notification-events", "",
 		"Comma-separated lifecycle events sent to the global webhook; empty uses defaults.")
 	flag.StringVar(&notificationAllowedHosts, "notification-allowed-hosts", "",
 		"Comma-separated hostnames allowed for webhook notifications; empty allows any non-metadata host.")
+	flag.BoolVar(&notificationAllowPrivateIPs, "notification-allow-private-ips", false,
+		"Permit webhook delivery to private/loopback IPs (e.g. in-cluster relay services); metadata IPs remain blocked.")
 	flag.BoolVar(&meteringAuditLog, "metering-audit-log", false,
 		"Emit structured audit log records for every closed metering segment and guard deletion with a finalizer.")
 	flag.StringVar(&meteringWebhookURL, "metering-webhook-url", "",
 		"Optional HTTP endpoint receiving closed metering segment billing records.")
+	flag.BoolVar(&enablePerTaskMetrics, "enable-per-task-metrics", true,
+		"Expose per-task metered gauges; disable on very large clusters to keep Prometheus cardinality O(namespaces).")
+	flag.StringVar(&uiAuthToken, "ui-auth-token", os.Getenv("TRAINJOB_UI_AUTH_TOKEN"),
+		"Optional Bearer token required to access dashboard /api/* endpoints.")
+	flag.StringVar(&uiAllowedNamespaces, "ui-allowed-namespaces", "",
+		"Optional comma-separated namespaces visible in the read-only dashboard; empty shows all.")
+	flag.IntVar(&shardCount, "shard-count", 1,
+		"Total number of horizontal controller shards (1 disables sharding).")
+	flag.IntVar(&shardID, "shard-id", 0,
+		"Zero-based shard index owned by this replica when --shard-count > 1.")
 	flag.BoolVar(&enableWebhook, "enable-webhook", true,
 		"Serve TrainTask admission validation. Disable when the cluster cannot reach the webhook.")
 	flag.Float64Var(&kubeAPIQPS, "kube-api-qps", 50,
@@ -269,7 +293,27 @@ func main() {
 		os.Exit(1)
 	}
 
-	metrics.Register(mgr.GetCache())
+	enforceQueue := enforceDefaultQueue && defaultQueueName != "" && defaultQueueName != render.NoQueue
+	metricsStore := metrics.NewStore(!enablePerTaskMetrics)
+	metrics.RegisterWithCollector(metricsStore)
+
+	uiStore := ui.NewStore(render.Options{
+		DefaultQueueName:    defaultQueueName,
+		EnforceDefaultQueue: enforceQueue,
+	}, nil)
+	taskInformer, infErr := mgr.GetCache().GetInformer(context.Background(), &trainjobv1alpha1.TrainTask{})
+	if infErr != nil {
+		setupLog.Error(infErr, "Failed to get TrainTask informer for incremental stores")
+		os.Exit(1)
+	}
+	if _, err := taskInformer.AddEventHandler(metricsStore.EventHandler()); err != nil {
+		setupLog.Error(err, "Failed to attach metrics store handler to TrainTask informer")
+		os.Exit(1)
+	}
+	if _, err := taskInformer.AddEventHandler(uiStore.EventHandler()); err != nil {
+		setupLog.Error(err, "Failed to attach UI store handler to TrainTask informer")
+		os.Exit(1)
+	}
 
 	var defaultTTLPtr *int32
 	if defaultTTLSeconds >= 0 {
@@ -308,6 +352,7 @@ func main() {
 		GlobalWebhookURL: notificationWebhookURL,
 		GlobalEvents:     splitList(notificationEvents),
 		AllowedHosts:     splitList(notificationAllowedHosts),
+		AllowPrivateIPs:  notificationAllowPrivateIPs,
 		Reader:           mgr.GetAPIReader(),
 		Log:              ctrl.Log.WithName("notify"),
 	})
@@ -331,7 +376,6 @@ func main() {
 		meteringSink = sinks
 	}
 
-	enforceQueue := enforceDefaultQueue && defaultQueueName != "" && defaultQueueName != render.NoQueue
 	if err := (&controller.TrainTaskReconciler{
 		Client:                         mgr.GetClient(),
 		Scheme:                         mgr.GetScheme(),
@@ -355,6 +399,10 @@ func main() {
 		UnhealthyNodeConditions:        unhealthyConditionRules,
 		UnhealthyNodeTaints:            unhealthyTaintRules,
 		DisableNodeReporting:           !enableNodeReporting,
+		DisableWorkspaceIntegration:    !enableWorkspaceIntegration,
+		DisableModelHubIntegration:     !enableModelHubIntegration,
+		ShardCount:                     shardCount,
+		ShardID:                        shardID,
 		LogTimestampReader:             &controller.KubeLogTimestampReader{Client: kubeClient},
 		Notifier:                       notifier,
 		MeteringSink:                   meteringSink,
@@ -394,8 +442,11 @@ func main() {
 		if err := mgr.Add(&ui.Server{
 			Addr:                uiBindAddress,
 			Reader:              mgr.GetClient(),
+			Store:               uiStore,
 			DefaultQueueName:    defaultQueueName,
 			EnforceDefaultQueue: enforceQueue,
+			AuthToken:           uiAuthToken,
+			AllowedNamespaces:   splitList(uiAllowedNamespaces),
 			Log:                 ctrl.Log.WithName("ui"),
 		}); err != nil {
 			setupLog.Error(err, "Failed to add dashboard server")
@@ -439,6 +490,7 @@ func managerCacheOptions() cache.Options {
 				Transform: transformJob,
 			},
 			&jobsetv1alpha2.JobSet{}: {
+				Label:     managedSel,
 				Transform: transformJobSet,
 			},
 			&trainerv1alpha1.TrainingRuntime{}: {

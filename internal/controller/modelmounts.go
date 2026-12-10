@@ -53,6 +53,10 @@ func (r *TrainTaskReconciler) resolveModelMounts(ctx context.Context, task, effe
 		meta.RemoveStatusCondition(&task.Status.Conditions, ConditionModelMountsReady)
 		return true
 	}
+	if r.DisableModelHubIntegration {
+		return r.markModelMountsPending(task, "ModelHubDisabled",
+			"modelhub integration is disabled by operator configuration")
+	}
 	taken := make([]string, 0, len(effective.Spec.SharedStorage)+len(task.Spec.ModelMounts))
 	for _, mount := range effective.Spec.SharedStorage {
 		taken = append(taken, path.Clean(mount.MountPath))

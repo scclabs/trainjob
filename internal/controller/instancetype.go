@@ -67,6 +67,9 @@ func (r *TrainTaskReconciler) resolveInstanceType(
 		meta.RemoveStatusCondition(&task.Status.Conditions, ConditionInstanceTypeReady)
 		return task.DeepCopy(), nil, nil
 	}
+	if r.DisableWorkspaceIntegration {
+		return nil, nil, fmt.Errorf("workspace InstanceType integration is disabled by operator configuration")
+	}
 	obj := &unstructured.Unstructured{}
 	obj.SetGroupVersionKind(render.InstanceTypeGVK)
 	err := r.Get(ctx, types.NamespacedName{Name: ref}, obj)

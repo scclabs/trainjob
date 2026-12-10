@@ -67,6 +67,16 @@ var (
 // Register registers counters and the live TrainTask collector on the
 // controller-runtime Prometheus registry.
 func Register(reader client.Reader) {
+	var col prometheus.Collector
+	if reader != nil {
+		col = &TaskCollector{reader: reader}
+	}
+	RegisterWithCollector(col)
+}
+
+// RegisterWithCollector registers counters and an optional custom collector
+// (such as the O(1) incremental Store) on the controller-runtime registry.
+func RegisterWithCollector(collector prometheus.Collector) {
 	registerOnce.Do(func() {
 		ctrlmetrics.Registry.MustRegister(
 			RoundTerminationsTotal,
@@ -74,8 +84,8 @@ func Register(reader client.Reader) {
 			QueueWaitSeconds,
 			StartupSeconds,
 		)
-		if reader != nil {
-			ctrlmetrics.Registry.MustRegister(&TaskCollector{reader: reader})
+		if collector != nil {
+			ctrlmetrics.Registry.MustRegister(collector)
 		}
 	})
 }

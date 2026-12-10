@@ -128,6 +128,7 @@ type Options struct {
 	DefaultCheckpointGraceSeconds int64
 	DisallowHostNetwork           bool
 	RelaxedWorkerSecurity         bool
+	PassthroughLabelPrefixes      []string
 }
 
 var (
@@ -875,7 +876,7 @@ func affinity(task *trainjobv1alpha1.TrainTask, r Round, queueEnabled bool) *cor
 }
 
 // TaskNetworkPolicy builds a per-task NetworkPolicy restricting worker ingress
-// to peer workers of the same TrainTask.
+// to peer workers of the same TrainTask and blocking egress to cloud metadata endpoints.
 func TaskNetworkPolicy(task *trainjobv1alpha1.TrainTask) *networkingv1.NetworkPolicy {
 	name := naming.QualifiedName(task.Name, "netpol")
 	selector := map[string]string{
@@ -893,11 +894,30 @@ func TaskNetworkPolicy(task *trainjobv1alpha1.TrainTask) *networkingv1.NetworkPo
 		},
 		Spec: networkingv1.NetworkPolicySpec{
 			PodSelector: metav1.LabelSelector{MatchLabels: selector},
-			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress},
+			PolicyTypes: []networkingv1.PolicyType{
+				networkingv1.PolicyTypeIngress,
+				networkingv1.PolicyTypeEgress,
+			},
 			Ingress: []networkingv1.NetworkPolicyIngressRule{{
 				From: []networkingv1.NetworkPolicyPeer{{
 					PodSelector: &metav1.LabelSelector{MatchLabels: selector},
 				}},
+			}},
+			Egress: []networkingv1.NetworkPolicyEgressRule{{
+				To: []networkingv1.NetworkPolicyPeer{
+					{
+						IPBlock: &networkingv1.IPBlock{
+							CIDR:   "0.0.0.0/0",
+							Except: []string{"169.254.169.254/32"},
+						},
+					},
+					{
+						IPBlock: &networkingv1.IPBlock{
+							CIDR:   "::/0",
+							Except: []string{"fd00:ec2::254/128"},
+						},
+					},
+				},
 			}},
 		},
 	}
