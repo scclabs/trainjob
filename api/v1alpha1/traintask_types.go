@@ -20,6 +20,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 )
@@ -60,6 +61,7 @@ const (
 	ReasonNodeFailuresExhausted = "NodeFailuresExhausted"
 	ReasonQueueTimeout          = "QueueTimeout"
 	ReasonUserStopped           = "UserStopped"
+	ReasonStallDetected         = "StallDetected"
 )
 
 // Starting steps shown next to the Starting phase.
@@ -138,6 +140,161 @@ type StorageMount struct {
 	SubPath string `json:"subPath,omitempty"`
 }
 
+// TopologySpec controls rack/block/switch-level co-location for multi-worker jobs.
+// +kubebuilder:validation:XValidation:rule="!(has(self.required) && size(self.required) > 0 && has(self.preferred) && size(self.preferred) > 0)",message="spec.topology.required and spec.topology.preferred are mutually exclusive"
+type TopologySpec struct {
+	// Required enforces strict placement within a single topology domain label,
+	// e.g. "topology.kubernetes.io/zone" or "cloud.provider.com/topology-block".
+	// +optional
+	// +kubebuilder:validation:MaxLength=253
+	Required string `json:"required,omitempty"`
+
+	// Preferred expresses a soft preference for co-location within a topology domain.
+	// +optional
+	// +kubebuilder:validation:MaxLength=253
+	Preferred string `json:"preferred,omitempty"`
+}
+
+// StallDetectionSpec configures active hang detection while a TrainTask is Running.
+type StallDetectionSpec struct {
+	// Enabled turns on active hang detection while the task is Running.
+	// +optional
+	Enabled bool `json:"enabled,omitempty"`
+
+	// LogInactivitySeconds triggers recovery when workers produce no log output
+	// for this duration (minimum 60s, default 1800s).
+	// +optional
+	// +kubebuilder:default=1800
+	// +kubebuilder:validation:Minimum=60
+	// +kubebuilder:validation:Maximum=86400
+	LogInactivitySeconds int64 `json:"logInactivitySeconds,omitempty"`
+
+	// Action controls how a confirmed stall is handled: "Restart" (default) or "Fail".
+	// +optional
+	// +kubebuilder:default="Restart"
+	// +kubebuilder:validation:Enum=Restart;Fail
+	Action string `json:"action,omitempty"`
+}
+
+// CheckpointSpec coordinates graceful checkpoint flushing on preemption or stop.
+// +kubebuilder:validation:XValidation:rule="self.dir != '/' && self.dir != '/dev/shm' && !self.dir.startsWith('/dev/shm/') && !self.dir.contains('..')",message="checkpoint.dir must be non-root, non-/dev/shm without '..'"
+type CheckpointSpec struct {
+	// Dir is the checkpoint directory inside the container (must fall under a
+	// writable sharedStorage mountPath). Injected as CHECKPOINT_DIR env var.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=512
+	// +kubebuilder:validation:Pattern=`^/[^ ]*$`
+	Dir string `json:"dir"`
+
+	// PreStopCommand is an optional shell command executed by kubelet's preStop
+	// lifecycle hook before SIGTERM.
+	// +optional
+	// +kubebuilder:validation:MaxLength=512
+	PreStopCommand string `json:"preStopCommand,omitempty"`
+}
+
+// ConfigMount mounts a ConfigMap or Secret as read-only files in every worker.
+// +kubebuilder:validation:XValidation:rule="(has(self.configMapName) && size(self.configMapName) > 0) != (has(self.secretName) && size(self.secretName) > 0)",message="exactly one of configMapName or secretName must be set"
+// +kubebuilder:validation:XValidation:rule="self.mountPath != '/' && self.mountPath != '/dev/shm' && !self.mountPath.startsWith('/dev/shm/') && !self.mountPath.contains('..')",message="mountPath must be non-root, non-/dev/shm without '..'"
+type ConfigMount struct {
+	// ConfigMapName references a ConfigMap in the same namespace.
+	// +optional
+	// +kubebuilder:validation:MaxLength=253
+	ConfigMapName string `json:"configMapName,omitempty"`
+
+	// SecretName references a Secret in the same namespace (mounted read-only, default mode 0400).
+	// +optional
+	// +kubebuilder:validation:MaxLength=253
+	SecretName string `json:"secretName,omitempty"`
+
+	// MountPath must be an absolute path.
+	// +kubebuilder:validation:MaxLength=512
+	// +kubebuilder:validation:Pattern=`^/[^ ]*$`
+	MountPath string `json:"mountPath"`
+
+	// Items optionally projects specific keys to relative paths.
+	// +optional
+	// +kubebuilder:validation:MaxItems=64
+	Items []corev1.KeyToPath `json:"items,omitempty"`
+
+	// DefaultMode sets file permissions (0-0777). Defaults to 0400 for Secrets and 0444 for ConfigMaps.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=511
+	DefaultMode *int32 `json:"defaultMode,omitempty"`
+}
+
+// ScratchMount mounts a per-pod EmptyDir volume for local ephemeral data.
+// +kubebuilder:validation:XValidation:rule="self.mountPath != '/' && self.mountPath != '/dev/shm' && !self.mountPath.startsWith('/dev/shm/') && !self.mountPath.contains('..')",message="mountPath must be non-root, non-/dev/shm without '..'"
+type ScratchMount struct {
+	// MountPath must be an absolute path.
+	// +kubebuilder:validation:MaxLength=512
+	// +kubebuilder:validation:Pattern=`^/[^ ]*$`
+	MountPath string `json:"mountPath"`
+
+	// Medium selects "" (node disk/NVMe) or "Memory".
+	// +optional
+	// +kubebuilder:validation:Enum="";Memory
+	Medium corev1.StorageMedium `json:"medium,omitempty"`
+
+	// SizeLimit optionally caps the scratch volume size.
+	// +optional
+	SizeLimit *resource.Quantity `json:"sizeLimit,omitempty"`
+}
+
+// InitContainerSpec defines a restricted pre-start container that shares the worker's volumes.
+type InitContainerSpec struct {
+	// Name identifies the init container within the pod.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	Name string `json:"name"`
+
+	// Image is the container image for the init container.
+	// +kubebuilder:validation:MinLength=1
+	Image string `json:"image"`
+
+	// Command is the startup command lines executed via the image's POSIX shell.
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=64
+	Command []string `json:"command"`
+
+	// Env injects extra environment variables into the init container.
+	// +optional
+	// +kubebuilder:validation:MaxItems=64
+	Env []corev1.EnvVar `json:"env,omitempty"`
+
+	// EnvFrom populates environment variables from ConfigMaps or Secrets.
+	// +optional
+	// +kubebuilder:validation:MaxItems=16
+	EnvFrom []corev1.EnvFromSource `json:"envFrom,omitempty"`
+}
+
+// NotificationSecretKeyRef points to a Secret key in the same namespace storing a webhook URL.
+type NotificationSecretKeyRef struct {
+	// Name is the Secret name in the same namespace.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	Name string `json:"name"`
+
+	// Key is the key inside the Secret containing the webhook URL.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	Key string `json:"key"`
+}
+
+// NotificationSpec configures per-task lifecycle webhook notifications.
+type NotificationSpec struct {
+	// WebhookSecretRef references a Secret key in the same namespace holding the webhook URL.
+	WebhookSecretRef NotificationSecretKeyRef `json:"webhookSecretRef"`
+
+	// Events filters which lifecycle events trigger notifications. Empty defaults to
+	// Succeeded, Failed, Interrupted, NodeFailure, and StallDetected.
+	// +optional
+	// +kubebuilder:validation:MaxItems=16
+	Events []string `json:"events,omitempty"`
+}
+
 // FaultTolerance captures the automatic restart configuration.
 type FaultTolerance struct {
 	// AutoRestart restarts the task after process failures, startup check failures
@@ -179,6 +336,10 @@ type FaultTolerance struct {
 	// +kubebuilder:validation:Minimum=60
 	// +kubebuilder:validation:Maximum=2592000
 	MaxRuntimeSeconds int64 `json:"maxRuntimeSeconds,omitempty"`
+
+	// StallDetection configures active hang detection while the task is Running.
+	// +optional
+	StallDetection *StallDetectionSpec `json:"stallDetection,omitempty"`
 }
 
 // TrainTaskSpec defines the desired state of TrainTask.
@@ -257,6 +418,43 @@ type TrainTaskSpec struct {
 	// +optional
 	// +kubebuilder:validation:MaxItems=32
 	ModelMounts []ModelMountSpec `json:"modelMounts,omitempty"`
+
+	// ConfigMounts mounts ConfigMaps or Secrets as read-only files into every worker.
+	// +optional
+	// +kubebuilder:validation:MaxItems=32
+	ConfigMounts []ConfigMount `json:"configMounts,omitempty"`
+
+	// ScratchMounts mounts per-pod EmptyDir volumes for local ephemeral data.
+	// +optional
+	// +kubebuilder:validation:MaxItems=8
+	ScratchMounts []ScratchMount `json:"scratchMounts,omitempty"`
+
+	// InitContainers defines restricted pre-start containers sharing the worker's volumes.
+	// +optional
+	// +kubebuilder:validation:MaxItems=4
+	InitContainers []InitContainerSpec `json:"initContainers,omitempty"`
+
+	// Topology configures rack/block/switch-level co-location for multi-worker jobs.
+	// +optional
+	Topology *TopologySpec `json:"topology,omitempty"`
+
+	// Checkpoint configures CHECKPOINT_DIR injection and optional preStop flushing.
+	// +optional
+	Checkpoint *CheckpointSpec `json:"checkpoint,omitempty"`
+
+	// ServiceAccountName overrides the worker pod ServiceAccount (requires operator opt-in).
+	// +optional
+	// +kubebuilder:validation:MaxLength=253
+	ServiceAccountName string `json:"serviceAccountName,omitempty"`
+
+	// RuntimeClassName sets the Kubernetes RuntimeClass for worker pods.
+	// +optional
+	// +kubebuilder:validation:MaxLength=253
+	RuntimeClassName string `json:"runtimeClassName,omitempty"`
+
+	// Notifications configures per-task lifecycle webhook notifications.
+	// +optional
+	Notifications *NotificationSpec `json:"notifications,omitempty"`
 
 	// RDMA controls whether workers request hostNetwork and an RDMA device.
 	// Nil defaults to auto (enabled when workers > 1 and gpusPerWorker >= 8).
@@ -383,7 +581,10 @@ type TrainTask struct {
 	// +kubebuilder:validation:XValidation:rule="self.runID != oldSelf.runID || (has(self.modelMounts) == has(oldSelf.modelMounts) && (!has(self.modelMounts) || self.modelMounts == oldSelf.modelMounts) && has(self.sharedStorage) == has(oldSelf.sharedStorage) && (!has(self.sharedStorage) || self.sharedStorage == oldSelf.sharedStorage) && has(self.imagePullSecrets) == has(oldSelf.imagePullSecrets) && (!has(self.imagePullSecrets) || self.imagePullSecrets == oldSelf.imagePullSecrets))",message="modelMounts, sharedStorage, and imagePullSecrets can only change with a re-run (increment spec.runID)"
 	// +kubebuilder:validation:XValidation:rule="self.runID != oldSelf.runID || (has(self.nodeSelector) == has(oldSelf.nodeSelector) && (!has(self.nodeSelector) || self.nodeSelector == oldSelf.nodeSelector) && has(self.tolerations) == has(oldSelf.tolerations) && (!has(self.tolerations) || self.tolerations == oldSelf.tolerations))",message="nodeSelector and tolerations can only change with a re-run (increment spec.runID)"
 	// +kubebuilder:validation:XValidation:rule="self.runID != oldSelf.runID || (has(self.env) == has(oldSelf.env) && (!has(self.env) || self.env == oldSelf.env) && has(self.envFrom) == has(oldSelf.envFrom) && (!has(self.envFrom) || self.envFrom == oldSelf.envFrom))",message="env and envFrom can only change with a re-run (increment spec.runID)"
-	// +kubebuilder:validation:XValidation:rule="!has(self.env) || self.env.all(e, !(e.name in ['TASK_ID','RUN_ID','RESTART_COUNT','NNODES','NODE_RANK','MASTER_ADDR','MASTER_PORT']) && !e.name.startsWith('PET_'))",message="spec.env cannot override reserved platform variables or PET_* variables"
+	// +kubebuilder:validation:XValidation:rule="self.runID != oldSelf.runID || (has(self.configMounts) == has(oldSelf.configMounts) && (!has(self.configMounts) || self.configMounts == oldSelf.configMounts) && has(self.scratchMounts) == has(oldSelf.scratchMounts) && (!has(self.scratchMounts) || self.scratchMounts == oldSelf.scratchMounts))",message="configMounts and scratchMounts can only change with a re-run (increment spec.runID)"
+	// +kubebuilder:validation:XValidation:rule="self.runID != oldSelf.runID || (has(self.initContainers) == has(oldSelf.initContainers) && (!has(self.initContainers) || self.initContainers == oldSelf.initContainers) && has(self.topology) == has(oldSelf.topology) && (!has(self.topology) || self.topology == oldSelf.topology))",message="initContainers and topology can only change with a re-run (increment spec.runID)"
+	// +kubebuilder:validation:XValidation:rule="self.runID != oldSelf.runID || (has(self.checkpoint) == has(oldSelf.checkpoint) && (!has(self.checkpoint) || self.checkpoint == oldSelf.checkpoint) && has(self.serviceAccountName) == has(oldSelf.serviceAccountName) && (!has(self.serviceAccountName) || self.serviceAccountName == oldSelf.serviceAccountName) && has(self.runtimeClassName) == has(oldSelf.runtimeClassName) && (!has(self.runtimeClassName) || self.runtimeClassName == oldSelf.runtimeClassName))",message="checkpoint, serviceAccountName, and runtimeClassName can only change with a re-run (increment spec.runID)"
+	// +kubebuilder:validation:XValidation:rule="!has(self.env) || self.env.all(e, !(e.name in ['TASK_ID','RUN_ID','RESTART_COUNT','NNODES','NODE_RANK','MASTER_ADDR','MASTER_PORT','CHECKPOINT_DIR']) && !e.name.startsWith('PET_'))",message="spec.env cannot override reserved platform variables or PET_* variables"
 	// +kubebuilder:validation:XValidation:rule="!has(self.envFrom) || self.envFrom.all(s, has(s.configMapRef) != has(s.secretRef))",message="each spec.envFrom entry must set exactly one of configMapRef or secretRef"
 	// +kubebuilder:validation:XValidation:rule="!has(self.workingDir) || self.workingDir == '' || (self.workingDir.startsWith('/') && !self.workingDir.contains('..'))",message="spec.workingDir must be an absolute path without '..'"
 	// +kubebuilder:validation:XValidation:rule="!has(self.instanceTypeRef) || self.instanceTypeRef == '' || (!self.instanceTypeRef.contains('/') && !self.instanceTypeRef.contains('..'))",message="spec.instanceTypeRef must be a valid resource name"

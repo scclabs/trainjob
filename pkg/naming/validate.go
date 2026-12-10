@@ -23,13 +23,14 @@ import (
 )
 
 var reservedEnvNames = map[string]bool{
-	"TASK_ID":       true,
-	"RUN_ID":        true,
-	"RESTART_COUNT": true,
-	"NNODES":        true,
-	"NODE_RANK":     true,
-	"MASTER_ADDR":   true,
-	"MASTER_PORT":   true,
+	"TASK_ID":        true,
+	"RUN_ID":         true,
+	"RESTART_COUNT":  true,
+	"NNODES":         true,
+	"NODE_RANK":      true,
+	"MASTER_ADDR":    true,
+	"MASTER_PORT":    true,
+	"CHECKPOINT_DIR": true,
 }
 
 // IsReservedEnv reports whether name is injected by the platform or Trainer
@@ -133,6 +134,40 @@ func ValidateResourceName(name string) error {
 	}
 	if strings.ContainsAny(name, "/\\ \t\n\r") || HasParentSegment(name) {
 		return fmt.Errorf("resource name %q contains invalid characters", name)
+	}
+	return nil
+}
+
+// IsSubPath reports whether child equals parent or resides strictly underneath parent.
+func IsSubPath(parent, child string) bool {
+	p := path.Clean(parent)
+	c := path.Clean(child)
+	if p == c {
+		return true
+	}
+	if p == "/" {
+		return strings.HasPrefix(c, "/")
+	}
+	return strings.HasPrefix(c, p+"/")
+}
+
+// ValidateTopologyKey checks that key is a plausible Kubernetes label key for topology placement.
+func ValidateTopologyKey(key string) error {
+	trimmed := strings.TrimSpace(key)
+	if trimmed == "" || trimmed != key {
+		return fmt.Errorf("topology key must be non-empty without surrounding whitespace")
+	}
+	if len(key) > 253 {
+		return fmt.Errorf("topology key %q exceeds 253 characters", key)
+	}
+	if strings.ContainsAny(key, " \t\n\r") || HasParentSegment(key) {
+		return fmt.Errorf("topology key %q contains invalid characters", key)
+	}
+	if strings.Count(key, "/") > 1 {
+		return fmt.Errorf("topology key %q may contain at most one '/'", key)
+	}
+	if strings.HasPrefix(key, "/") || strings.HasSuffix(key, "/") {
+		return fmt.Errorf("topology key %q cannot start or end with '/'", key)
 	}
 	return nil
 }

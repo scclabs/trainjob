@@ -26,9 +26,13 @@ import (
 	"io/fs"
 	"net/http"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-logr/logr"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	trainjobv1alpha1 "github.com/scclabs/trainjob/api/v1alpha1"
@@ -81,6 +85,24 @@ func HandlerWithConfig(c client.Reader, cfg Config) http.Handler {
 			return
 		}
 		writeTasks(w, r, c, cfg)
+	})
+	mux.HandleFunc("/api/tasks/", func(w http.ResponseWriter, r *http.Request) {
+		if !requireReadMethod(w, r) {
+			return
+		}
+		writeTaskDetail(w, r, c, cfg)
+	})
+	mux.HandleFunc("/api/groups", func(w http.ResponseWriter, r *http.Request) {
+		if !requireReadMethod(w, r) {
+			return
+		}
+		writeGroups(w, r, c, cfg)
+	})
+	mux.HandleFunc("/api/benchmarks", func(w http.ResponseWriter, r *http.Request) {
+		if !requireReadMethod(w, r) {
+			return
+		}
+		writeBenchmarks(w, r, c, cfg)
 	})
 	return mux
 }
@@ -175,12 +197,87 @@ type taskView struct {
 
 type tasksResponse struct {
 	GeneratedAt string     `json:"generatedAt"`
+	Total       int        `json:"total"`
 	Tasks       []taskView `json:"tasks"`
+}
+
+func buildTaskView(t *trainjobv1alpha1.TrainTask, now time.Time, renderOpts render.Options) taskView {
+	nodes := emptyStringSlice
+	ready := 0
+	if len(t.Status.Workers) > 0 {
+		for _, wp := range t.Status.Workers {
+			if wp.Node != "" {
+				if len(nodes) == 0 {
+					nodes = make([]string, 0, len(t.Status.Workers))
+				}
+				nodes = append(nodes, wp.Node)
+			}
+			if wp.Ready {
+				ready++
+			}
+		}
+	}
+	gpusPerWorker := t.Spec.Resources.GPUsPerWorker
+	if t.Status.Resources != nil {
+		gpusPerWorker = t.Status.Resources.GPUsPerWorker
+	}
+	gpuType := t.Spec.GPUType
+	if t.Status.GPUType != "" || t.Status.Resources != nil {
+		gpuType = t.Status.GPUType
+	}
+	meteredSec, meteredGPUSec := t.Status.LiveMeteredTotals(now)
+	v := taskView{
+		Name:              t.Name,
+		Namespace:         t.Namespace,
+		Phase:             string(t.Status.Phase),
+		Reason:            t.Status.Reason,
+		Message:           t.Status.Message,
+		Suspend:           t.Spec.Suspend,
+		QueueName:         render.QueueName(t, renderOpts),
+		RunID:             t.Spec.RunID,
+		Round:             t.Status.Round,
+		RestartCount:      t.Status.RestartCount,
+		MaxRestarts:       t.Spec.EffectiveMaxRestarts(),
+		PreemptionCount:   t.Status.PreemptionCount,
+		MaxPreemptions:    t.Spec.EffectiveMaxPreemptions(),
+		NodeFailureCount:  t.Status.NodeFailureCount,
+		MaxNodeFailures:   t.Spec.EffectiveMaxNodeFailures(),
+		LastFailure:       t.Status.LastFailureSummary,
+		Workers:           t.Spec.Workers,
+		ReadyWorkers:      ready,
+		GPUsPerWorker:     gpusPerWorker,
+		GPUType:           gpuType,
+		Image:             t.Spec.Image,
+		MeteredSeconds:    meteredSec,
+		MeteredGPUSeconds: meteredGPUSec,
+		Nodes:             nodes,
+		ExcludedNodes:     t.Status.ExcludedNodes,
+		CreatedAt:         t.CreationTimestamp.UTC().Format(time.RFC3339),
+		StartingStep:      t.Status.StartingStep,
+	}
+	if t.Status.StartedAt != nil {
+		v.StartedAt = t.Status.StartedAt.UTC().Format(time.RFC3339)
+	}
+	if t.Status.CompletionTime != nil {
+		v.CompletionTime = t.Status.CompletionTime.UTC().Format(time.RFC3339)
+	}
+	if n := len(t.Status.Segments); n > 0 {
+		v.LastSegmentEnd = t.Status.Segments[n-1].EndReason
+	}
+	return v
 }
 
 func writeTasks(w http.ResponseWriter, r *http.Request, c client.Reader, cfg Config) {
 	var list trainjobv1alpha1.TrainTaskList
-	if err := c.List(r.Context(), &list); err != nil {
+	q := r.URL.Query()
+	filterNS := strings.TrimSpace(q.Get("namespace"))
+	filterPhase := strings.TrimSpace(q.Get("phase"))
+	filterQueue := strings.TrimSpace(q.Get("queue"))
+	var listOpts []client.ListOption
+	if filterNS != "" {
+		listOpts = append(listOpts, client.InNamespace(filterNS))
+	}
+	if err := c.List(r.Context(), &list, listOpts...); err != nil {
 		http.Error(w, "failed to list tasks", http.StatusInternalServerError)
 		return
 	}
@@ -189,93 +286,252 @@ func writeTasks(w http.ResponseWriter, r *http.Request, c client.Reader, cfg Con
 		now = cfg.Now()
 	}
 
-	// Sort lightweight indices by CreationTimestamp descending before building views
-	// so large clusters avoid copying taskView structs or pre-formatting strings for sort.
-	order := make([]int, len(list.Items))
-	for i := range order {
-		order[i] = i
+	renderOpts := render.Options{
+		DefaultQueueName:    cfg.DefaultQueueName,
+		EnforceDefaultQueue: cfg.EnforceDefaultQueue,
+	}
+	order := make([]int, 0, len(list.Items))
+	for i := range list.Items {
+		t := &list.Items[i]
+		if filterPhase != "" && !strings.EqualFold(string(t.Status.Phase), filterPhase) {
+			continue
+		}
+		if filterQueue != "" && render.QueueName(t, renderOpts) != filterQueue {
+			continue
+		}
+		order = append(order, i)
 	}
 	slices.SortFunc(order, func(a, b int) int {
 		return list.Items[b].CreationTimestamp.Compare(list.Items[a].CreationTimestamp.Time)
 	})
 
+	total := len(order)
+	offset := parseNonNegInt(q.Get("offset"), 0)
+	limit := parseNonNegInt(q.Get("limit"), 0)
+	if offset > len(order) {
+		order = nil
+	} else if offset > 0 {
+		order = order[offset:]
+	}
+	if limit > 0 && limit < len(order) {
+		order = order[:limit]
+	}
+
+	views := make([]taskView, len(order))
+	for outIdx, itemIdx := range order {
+		views[outIdx] = buildTaskView(&list.Items[itemIdx], now, renderOpts)
+	}
+
+	writeJSON(w, tasksResponse{
+		GeneratedAt: now.UTC().Format(time.RFC3339),
+		Total:       total,
+		Tasks:       views,
+	})
+}
+
+type taskDetailResponse struct {
+	GeneratedAt  string                                `json:"generatedAt"`
+	Task         taskView                              `json:"task"`
+	InstanceType string                                `json:"instanceType,omitempty"`
+	Segments     []trainjobv1alpha1.RunSegment         `json:"segments"`
+	Workers      []trainjobv1alpha1.WorkerPod          `json:"workers"`
+	ModelMounts  []trainjobv1alpha1.ResolvedModelMount `json:"modelMounts,omitempty"`
+	Conditions   []conditionView                       `json:"conditions"`
+}
+
+type conditionView struct {
+	Type    string `json:"type"`
+	Status  string `json:"status"`
+	Reason  string `json:"reason,omitempty"`
+	Message string `json:"message,omitempty"`
+}
+
+func writeTaskDetail(w http.ResponseWriter, r *http.Request, c client.Reader, cfg Config) {
+	rest := strings.TrimPrefix(r.URL.Path, "/api/tasks/")
+	ns, name, ok := strings.Cut(rest, "/")
+	if !ok || ns == "" || name == "" || strings.Contains(name, "/") {
+		http.Error(w, "invalid task path; expected /api/tasks/{namespace}/{name}", http.StatusBadRequest)
+		return
+	}
+	var task trainjobv1alpha1.TrainTask
+	if err := c.Get(r.Context(), types.NamespacedName{Namespace: ns, Name: name}, &task); err != nil {
+		if apierrors.IsNotFound(err) {
+			http.Error(w, "task not found", http.StatusNotFound)
+			return
+		}
+		http.Error(w, "failed to get task", http.StatusInternalServerError)
+		return
+	}
+	now := time.Now()
+	if cfg.Now != nil {
+		now = cfg.Now()
+	}
 	renderOpts := render.Options{
 		DefaultQueueName:    cfg.DefaultQueueName,
 		EnforceDefaultQueue: cfg.EnforceDefaultQueue,
 	}
-	views := make([]taskView, len(order))
-	for outIdx, itemIdx := range order {
-		t := &list.Items[itemIdx]
-		nodes := emptyStringSlice
-		ready := 0
-		if len(t.Status.Workers) > 0 {
-			for _, wp := range t.Status.Workers {
-				if wp.Node != "" {
-					if len(nodes) == 0 {
-						nodes = make([]string, 0, len(t.Status.Workers))
-					}
-					nodes = append(nodes, wp.Node)
-				}
-				if wp.Ready {
-					ready++
-				}
-			}
-		}
-		gpusPerWorker := t.Spec.Resources.GPUsPerWorker
-		if t.Status.Resources != nil {
-			gpusPerWorker = t.Status.Resources.GPUsPerWorker
-		}
-		gpuType := t.Spec.GPUType
-		if t.Status.GPUType != "" || t.Status.Resources != nil {
-			gpuType = t.Status.GPUType
-		}
-		meteredSec, meteredGPUSec := t.Status.LiveMeteredTotals(now)
-		v := taskView{
-			Name:              t.Name,
-			Namespace:         t.Namespace,
-			Phase:             string(t.Status.Phase),
-			Reason:            t.Status.Reason,
-			Message:           t.Status.Message,
-			Suspend:           t.Spec.Suspend,
-			QueueName:         render.QueueName(t, renderOpts),
-			RunID:             t.Spec.RunID,
-			Round:             t.Status.Round,
-			RestartCount:      t.Status.RestartCount,
-			MaxRestarts:       t.Spec.EffectiveMaxRestarts(),
-			PreemptionCount:   t.Status.PreemptionCount,
-			MaxPreemptions:    t.Spec.EffectiveMaxPreemptions(),
-			NodeFailureCount:  t.Status.NodeFailureCount,
-			MaxNodeFailures:   t.Spec.EffectiveMaxNodeFailures(),
-			LastFailure:       t.Status.LastFailureSummary,
-			Workers:           t.Spec.Workers,
-			ReadyWorkers:      ready,
-			GPUsPerWorker:     gpusPerWorker,
-			GPUType:           gpuType,
-			Image:             t.Spec.Image,
-			MeteredSeconds:    meteredSec,
-			MeteredGPUSeconds: meteredGPUSec,
-			Nodes:             nodes,
-			ExcludedNodes:     t.Status.ExcludedNodes,
-			CreatedAt:         t.CreationTimestamp.UTC().Format(time.RFC3339),
-			StartingStep:      t.Status.StartingStep,
-		}
-		if t.Status.StartedAt != nil {
-			v.StartedAt = t.Status.StartedAt.UTC().Format(time.RFC3339)
-		}
-		if t.Status.CompletionTime != nil {
-			v.CompletionTime = t.Status.CompletionTime.UTC().Format(time.RFC3339)
-		}
-		if n := len(t.Status.Segments); n > 0 {
-			v.LastSegmentEnd = t.Status.Segments[n-1].EndReason
-		}
-		views[outIdx] = v
+	conds := make([]conditionView, 0, len(task.Status.Conditions))
+	for _, cond := range task.Status.Conditions {
+		conds = append(conds, conditionView{
+			Type:    cond.Type,
+			Status:  string(cond.Status),
+			Reason:  cond.Reason,
+			Message: cond.Message,
+		})
 	}
+	segs := task.Status.Segments
+	if segs == nil {
+		segs = []trainjobv1alpha1.RunSegment{}
+	}
+	workers := task.Status.Workers
+	if workers == nil {
+		workers = []trainjobv1alpha1.WorkerPod{}
+	}
+	writeJSON(w, taskDetailResponse{
+		GeneratedAt:  now.UTC().Format(time.RFC3339),
+		Task:         buildTaskView(&task, now, renderOpts),
+		InstanceType: task.Status.InstanceType,
+		Segments:     segs,
+		Workers:      workers,
+		ModelMounts:  task.Status.ModelMounts,
+		Conditions:   conds,
+	})
+}
 
+type groupView struct {
+	Name           string                               `json:"name"`
+	Namespace      string                               `json:"namespace"`
+	Phase          string                               `json:"phase"`
+	Suspend        bool                                 `json:"suspend,omitempty"`
+	TotalTasks     int32                                `json:"totalTasks"`
+	QueuedTasks    int32                                `json:"queuedTasks"`
+	RunningTasks   int32                                `json:"runningTasks"`
+	SucceededTasks int32                                `json:"succeededTasks"`
+	FailedTasks    int32                                `json:"failedTasks"`
+	BestTrial      *trainjobv1alpha1.TrialMetricResult  `json:"bestTrial,omitempty"`
+	TopTrials      []trainjobv1alpha1.TrialMetricResult `json:"topTrials,omitempty"`
+	CreatedAt      string                               `json:"createdAt"`
+}
+
+type groupsResponse struct {
+	GeneratedAt string      `json:"generatedAt"`
+	Groups      []groupView `json:"groups"`
+}
+
+func writeGroups(w http.ResponseWriter, r *http.Request, c client.Reader, cfg Config) {
+	var list trainjobv1alpha1.TrainTaskGroupList
+	var listOpts []client.ListOption
+	if ns := strings.TrimSpace(r.URL.Query().Get("namespace")); ns != "" {
+		listOpts = append(listOpts, client.InNamespace(ns))
+	}
+	if err := c.List(r.Context(), &list, listOpts...); err != nil {
+		http.Error(w, "failed to list groups", http.StatusInternalServerError)
+		return
+	}
+	now := time.Now()
+	if cfg.Now != nil {
+		now = cfg.Now()
+	}
+	slices.SortFunc(list.Items, func(a, b trainjobv1alpha1.TrainTaskGroup) int {
+		return b.CreationTimestamp.Compare(a.CreationTimestamp.Time)
+	})
+	views := make([]groupView, len(list.Items))
+	for i := range list.Items {
+		g := &list.Items[i]
+		views[i] = groupView{
+			Name:           g.Name,
+			Namespace:      g.Namespace,
+			Phase:          string(g.Status.Phase),
+			Suspend:        g.Spec.Suspend,
+			TotalTasks:     g.Status.TotalTasks,
+			QueuedTasks:    g.Status.QueuedTasks,
+			RunningTasks:   g.Status.RunningTasks,
+			SucceededTasks: g.Status.SucceededTasks,
+			FailedTasks:    g.Status.FailedTasks,
+			BestTrial:      g.Status.BestTrial,
+			TopTrials:      g.Status.TopTrials,
+			CreatedAt:      g.CreationTimestamp.UTC().Format(time.RFC3339),
+		}
+	}
+	writeJSON(w, groupsResponse{
+		GeneratedAt: now.UTC().Format(time.RFC3339),
+		Groups:      views,
+	})
+}
+
+type benchmarkView struct {
+	Name           string                                  `json:"name"`
+	Namespace      string                                  `json:"namespace"`
+	Phase          string                                  `json:"phase"`
+	Suspend        bool                                    `json:"suspend,omitempty"`
+	CurrentWorkers int32                                   `json:"currentWorkers,omitempty"`
+	WorkerCounts   []int32                                 `json:"workerCounts"`
+	BestMetric     *trainjobv1alpha1.BenchmarkScaleResult  `json:"bestMetric,omitempty"`
+	Results        []trainjobv1alpha1.BenchmarkScaleResult `json:"results"`
+	CreatedAt      string                                  `json:"createdAt"`
+}
+
+type benchmarksResponse struct {
+	GeneratedAt string          `json:"generatedAt"`
+	Benchmarks  []benchmarkView `json:"benchmarks"`
+}
+
+func writeBenchmarks(w http.ResponseWriter, r *http.Request, c client.Reader, cfg Config) {
+	var list trainjobv1alpha1.BenchmarkSuiteList
+	var listOpts []client.ListOption
+	if ns := strings.TrimSpace(r.URL.Query().Get("namespace")); ns != "" {
+		listOpts = append(listOpts, client.InNamespace(ns))
+	}
+	if err := c.List(r.Context(), &list, listOpts...); err != nil {
+		http.Error(w, "failed to list benchmarks", http.StatusInternalServerError)
+		return
+	}
+	now := time.Now()
+	if cfg.Now != nil {
+		now = cfg.Now()
+	}
+	slices.SortFunc(list.Items, func(a, b trainjobv1alpha1.BenchmarkSuite) int {
+		return b.CreationTimestamp.Compare(a.CreationTimestamp.Time)
+	})
+	views := make([]benchmarkView, len(list.Items))
+	for i := range list.Items {
+		b := &list.Items[i]
+		res := b.Status.Results
+		if res == nil {
+			res = []trainjobv1alpha1.BenchmarkScaleResult{}
+		}
+		views[i] = benchmarkView{
+			Name:           b.Name,
+			Namespace:      b.Namespace,
+			Phase:          string(b.Status.Phase),
+			Suspend:        b.Spec.Suspend,
+			CurrentWorkers: b.Status.CurrentWorkers,
+			WorkerCounts:   b.Spec.WorkerCounts,
+			BestMetric:     b.Status.BestMetric,
+			Results:        res,
+			CreatedAt:      b.CreationTimestamp.UTC().Format(time.RFC3339),
+		}
+	}
+	writeJSON(w, benchmarksResponse{
+		GeneratedAt: now.UTC().Format(time.RFC3339),
+		Benchmarks:  views,
+	})
+}
+
+func writeJSON(w http.ResponseWriter, v any) {
 	setSecurityHeaders(w)
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	_ = json.NewEncoder(w).Encode(tasksResponse{
-		GeneratedAt: now.UTC().Format(time.RFC3339),
-		Tasks:       views,
-	})
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func parseNonNegInt(raw string, fallback int) int {
+	if raw == "" {
+		return fallback
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil || v < 0 {
+		return fallback
+	}
+	return v
 }

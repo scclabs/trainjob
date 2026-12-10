@@ -26,6 +26,7 @@ import (
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	jobsetv1alpha2 "sigs.k8s.io/jobset/api/jobset/v1alpha2"
@@ -98,21 +99,35 @@ const (
 	WorkspaceLabelPrefix = "workspace.scclabs.dev/"
 	// KueuePrefix matches Kueue labels and annotations propagated to child objects.
 	KueuePrefix = "kueue.x-k8s.io/"
+
+	// KueueRequiredTopologyAnnotation requests strict TAS placement within one domain.
+	KueueRequiredTopologyAnnotation = "kueue.x-k8s.io/podset-required-topology"
+	// KueuePreferredTopologyAnnotation requests soft TAS placement within one domain.
+	KueuePreferredTopologyAnnotation = "kueue.x-k8s.io/podset-preferred-topology"
+	// KueueUnconstrainedTopologyAnnotation explicitly opts out of TAS constraints.
+	KueueUnconstrainedTopologyAnnotation = "kueue.x-k8s.io/podset-unconstrained-topology"
+
+	// DefaultCheckpointGraceSeconds is the default graceful shutdown window when
+	// spec.checkpoint is configured and terminationGracePeriodSeconds is unset.
+	DefaultCheckpointGraceSeconds int64 = 120
 )
 
 // Options carries operator-wide defaults injected into every rendered worker.
 type Options struct {
-	GPULabel              string
-	GPUTolerationKeys     []string
-	SharedMemoryRatio     float64
-	ServiceAccountName    string
-	DefaultQueueName      string
-	EnforceDefaultQueue   bool
-	RDMAResourceName      string
-	RDMAPerWorker         int32
-	DefaultMasterPort     int32
-	DisallowHostNetwork   bool
-	RelaxedWorkerSecurity bool
+	GPULabel                      string
+	GPUResourceName               string
+	GPUTolerationKeys             []string
+	SharedMemoryRatio             float64
+	ServiceAccountName            string
+	AllowCustomServiceAccount     bool
+	DefaultQueueName              string
+	EnforceDefaultQueue           bool
+	RDMAResourceName              string
+	RDMAPerWorker                 int32
+	DefaultMasterPort             int32
+	DefaultCheckpointGraceSeconds int64
+	DisallowHostNetwork           bool
+	RelaxedWorkerSecurity         bool
 }
 
 var (
@@ -126,6 +141,9 @@ var (
 		"kueue.x-k8s.io/priority":                true,
 		"kueue.x-k8s.io/workload-priority-class": true,
 		"kueue.x-k8s.io/max-exec-time-seconds":   true,
+		KueueRequiredTopologyAnnotation:          true,
+		KueuePreferredTopologyAnnotation:         true,
+		KueueUnconstrainedTopologyAnnotation:     true,
 	}
 	allowedWorkspaceLabels = map[string]bool{
 		"workspace.scclabs.dev/name":      true,
@@ -317,6 +335,20 @@ func TrainingRuntime(task *trainjobv1alpha1.TrainTask, r Round, opts Options) *t
 			}
 		}
 	}
+	if QueueName(task, opts) != "" {
+		if topoKey, required := effectiveTopology(task, r); topoKey != "" {
+			if podAnnotations == nil {
+				podAnnotations = map[string]string{}
+			}
+			annKey := KueuePreferredTopologyAnnotation
+			if required {
+				annKey = KueueRequiredTopologyAnnotation
+			}
+			if _, exists := podAnnotations[annKey]; !exists {
+				podAnnotations[annKey] = topoKey
+			}
+		}
+	}
 
 	return &trainerv1alpha1.TrainingRuntime{
 		Name:      name,
@@ -381,8 +413,9 @@ func WorkerPodSpec(task *trainjobv1alpha1.TrainTask, r Round, opts Options) core
 	}
 	if g := spec.Resources.GPUsPerWorker; g > 0 {
 		gpu := *resource.NewQuantity(int64(g), resource.DecimalSI)
-		limits[GPUKey] = gpu
-		requests[GPUKey] = gpu.DeepCopy()
+		gpuKey := effectiveGPUResourceName(r, opts)
+		limits[gpuKey] = gpu
+		requests[gpuKey] = gpu.DeepCopy()
 	}
 	if r.Flavor != nil && r.Flavor.EphemeralStorage != "" {
 		if qty, err := resource.ParseQuantity(r.Flavor.EphemeralStorage); err == nil && qty.Sign() > 0 {
@@ -410,6 +443,8 @@ func WorkerPodSpec(task *trainjobv1alpha1.TrainTask, r Round, opts Options) core
 		MountPath: naming.PlatformShmPath,
 	}}
 	volumes, mounts = appendStorage(volumes, mounts, spec.SharedStorage, "shared")
+	volumes, mounts = appendConfigMounts(volumes, mounts, spec.ConfigMounts, "cfg")
+	volumes, mounts = appendScratchMounts(volumes, mounts, spec.ScratchMounts, "scratch")
 
 	env := platformEnv(task, r, opts)
 	env = mergeEnv(env, spec.Env)
@@ -417,22 +452,18 @@ func WorkerPodSpec(task *trainjobv1alpha1.TrainTask, r Round, opts Options) core
 	command := containerCommand(strings.Join(spec.Command, "\n"))
 
 	grace := int64(30)
+	if spec.Checkpoint != nil {
+		if opts.DefaultCheckpointGraceSeconds > 0 {
+			grace = opts.DefaultCheckpointGraceSeconds
+		} else {
+			grace = DefaultCheckpointGraceSeconds
+		}
+	}
 	if spec.TerminationGracePeriodSeconds != nil {
 		grace = *spec.TerminationGracePeriodSeconds
 	}
 
-	secCtx := &corev1.SecurityContext{
-		Privileged: new(false),
-	}
-	if !opts.RelaxedWorkerSecurity {
-		secCtx.AllowPrivilegeEscalation = new(false)
-		caps := &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}}
-		if rdmaOn {
-			// Preserve CAP_IPC_LOCK so RDMA memory registration works when dropping other capabilities.
-			caps.Add = []corev1.Capability{"IPC_LOCK"}
-		}
-		secCtx.Capabilities = caps
-	}
+	secCtx := workerSecurityContext(opts, rdmaOn)
 
 	container := corev1.Container{
 		Name:                     NodeContainerName,
@@ -448,6 +479,17 @@ func WorkerPodSpec(task *trainjobv1alpha1.TrainTask, r Round, opts Options) core
 	if spec.WorkingDir != "" {
 		container.WorkingDir = spec.WorkingDir
 	}
+	if spec.Checkpoint != nil && strings.TrimSpace(spec.Checkpoint.PreStopCommand) != "" {
+		container.Lifecycle = &corev1.Lifecycle{
+			PreStop: &corev1.LifecycleHandler{
+				Exec: &corev1.ExecAction{
+					Command: []string{"/bin/sh", "-c", spec.Checkpoint.PreStopCommand},
+				},
+			},
+		}
+	}
+
+	initContainers := renderInitContainers(spec, mounts, env, opts)
 
 	podSpec := corev1.PodSpec{
 		RestartPolicy:                 corev1.RestartPolicyNever,
@@ -458,14 +500,23 @@ func WorkerPodSpec(task *trainjobv1alpha1.TrainTask, r Round, opts Options) core
 				Type: corev1.SeccompProfileTypeRuntimeDefault,
 			},
 		},
-		Containers:   []corev1.Container{container},
-		Volumes:      volumes,
-		Affinity:     affinity(task, r),
-		NodeSelector: nodeSelector(spec, opts),
-		Tolerations:  tolerations(spec, opts),
+		InitContainers: initContainers,
+		Containers:     []corev1.Container{container},
+		Volumes:        volumes,
+		Affinity:       affinity(task, r, QueueName(task, opts) != ""),
+		NodeSelector:   nodeSelector(spec, opts),
+		Tolerations:    tolerations(spec, opts),
 	}
-	if opts.ServiceAccountName != "" {
-		podSpec.ServiceAccountName = opts.ServiceAccountName
+	if spec.RuntimeClassName != "" {
+		rc := spec.RuntimeClassName
+		podSpec.RuntimeClassName = &rc
+	}
+	saName := opts.ServiceAccountName
+	if opts.AllowCustomServiceAccount && spec.ServiceAccountName != "" {
+		saName = spec.ServiceAccountName
+	}
+	if saName != "" {
+		podSpec.ServiceAccountName = saName
 	} else {
 		// Only suppress token automount for the default ServiceAccount; explicit
 		// worker ServiceAccounts may rely on IRSA / Workload Identity / API tokens.
@@ -505,7 +556,7 @@ func containerCommand(script string) []string {
 // such as TORCH_NCCL_ASYNC_ERROR_HANDLING=1 so collective communication hangs
 // abort cleanly via NCCL's watchdog instead of stalling GPUs indefinitely.
 func platformEnv(task *trainjobv1alpha1.TrainTask, r Round, opts Options) []corev1.EnvVar {
-	return []corev1.EnvVar{
+	env := []corev1.EnvVar{
 		{Name: "TASK_ID", Value: task.Name},
 		{Name: "RUN_ID", Value: strconv.Itoa(int(r.RunID))},
 		{Name: "RESTART_COUNT", Value: strconv.Itoa(int(r.RestartCount))},
@@ -523,6 +574,145 @@ func platformEnv(task *trainjobv1alpha1.TrainTask, r Round, opts Options) []core
 		},
 		{Name: "TORCH_NCCL_ASYNC_ERROR_HANDLING", Value: "1"},
 	}
+	if task.Spec.Checkpoint != nil && task.Spec.Checkpoint.Dir != "" {
+		env = append(env, corev1.EnvVar{Name: "CHECKPOINT_DIR", Value: task.Spec.Checkpoint.Dir})
+	}
+	return env
+}
+
+func workerSecurityContext(opts Options, rdmaOn bool) *corev1.SecurityContext {
+	secCtx := &corev1.SecurityContext{
+		Privileged: new(false),
+	}
+	if !opts.RelaxedWorkerSecurity {
+		secCtx.AllowPrivilegeEscalation = new(false)
+		caps := &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}}
+		if rdmaOn {
+			// Preserve CAP_IPC_LOCK so RDMA memory registration works when dropping other capabilities.
+			caps.Add = []corev1.Capability{"IPC_LOCK"}
+		}
+		secCtx.Capabilities = caps
+	}
+	return secCtx
+}
+
+func effectiveGPUResourceName(r Round, opts Options) corev1.ResourceName {
+	if r.Flavor != nil && r.Flavor.GPUResourceName != "" {
+		return corev1.ResourceName(r.Flavor.GPUResourceName)
+	}
+	if opts.GPUResourceName != "" {
+		return corev1.ResourceName(opts.GPUResourceName)
+	}
+	return GPUKey
+}
+
+func effectiveTopology(task *trainjobv1alpha1.TrainTask, r Round) (string, bool) {
+	if task != nil && task.Spec.Topology != nil {
+		if task.Spec.Topology.Required != "" {
+			return task.Spec.Topology.Required, true
+		}
+		if task.Spec.Topology.Preferred != "" {
+			return task.Spec.Topology.Preferred, false
+		}
+	}
+	if r.Flavor != nil && r.Flavor.TopologyDomain != "" {
+		return r.Flavor.TopologyDomain, false
+	}
+	return "", false
+}
+
+func appendConfigMounts(volumes []corev1.Volume, mounts []corev1.VolumeMount,
+	items []trainjobv1alpha1.ConfigMount, prefix string) ([]corev1.Volume, []corev1.VolumeMount) {
+	for i, c := range items {
+		name := fmt.Sprintf("%s-%d", prefix, i)
+		vol := corev1.Volume{Name: name}
+		if c.ConfigMapName != "" {
+			mode := int32(0o444)
+			if c.DefaultMode != nil {
+				mode = *c.DefaultMode
+			}
+			vol.ConfigMap = &corev1.ConfigMapVolumeSource{
+				Name:        c.ConfigMapName,
+				Items:       c.Items,
+				DefaultMode: &mode,
+			}
+		} else {
+			mode := int32(0o400)
+			if c.DefaultMode != nil {
+				mode = *c.DefaultMode
+			}
+			vol.Secret = &corev1.SecretVolumeSource{
+				SecretName:  c.SecretName,
+				Items:       c.Items,
+				DefaultMode: &mode,
+			}
+		}
+		volumes = append(volumes, vol)
+		mounts = append(mounts, corev1.VolumeMount{
+			Name:      name,
+			MountPath: c.MountPath,
+			ReadOnly:  true,
+		})
+	}
+	return volumes, mounts
+}
+
+func appendScratchMounts(volumes []corev1.Volume, mounts []corev1.VolumeMount,
+	items []trainjobv1alpha1.ScratchMount, prefix string) ([]corev1.Volume, []corev1.VolumeMount) {
+	for i, s := range items {
+		name := fmt.Sprintf("%s-%d", prefix, i)
+		ed := &corev1.EmptyDirVolumeSource{Medium: s.Medium}
+		if s.SizeLimit != nil {
+			q := s.SizeLimit.DeepCopy()
+			ed.SizeLimit = &q
+		}
+		volumes = append(volumes, corev1.Volume{
+			Name:     name,
+			EmptyDir: ed,
+		})
+		mounts = append(mounts, corev1.VolumeMount{
+			Name:      name,
+			MountPath: s.MountPath,
+		})
+	}
+	return volumes, mounts
+}
+
+func renderInitContainers(spec *trainjobv1alpha1.TrainTaskSpec, mounts []corev1.VolumeMount,
+	baseEnv []corev1.EnvVar, opts Options) []corev1.Container {
+	if len(spec.InitContainers) == 0 {
+		return nil
+	}
+	initCPU := resource.MustParse("2")
+	initMem := resource.MustParse("4Gi")
+	out := make([]corev1.Container, 0, len(spec.InitContainers))
+	for _, ic := range spec.InitContainers {
+		c := corev1.Container{
+			Name:         ic.Name,
+			Image:        ic.Image,
+			Command:      containerCommand(strings.Join(ic.Command, "\n")),
+			Env:          mergeEnv(baseEnv, ic.Env),
+			EnvFrom:      ic.EnvFrom,
+			VolumeMounts: mounts,
+			Resources: corev1.ResourceRequirements{
+				Requests: corev1.ResourceList{
+					corev1.ResourceCPU:    resource.MustParse("250m"),
+					corev1.ResourceMemory: resource.MustParse("512Mi"),
+				},
+				Limits: corev1.ResourceList{
+					corev1.ResourceCPU:    initCPU.DeepCopy(),
+					corev1.ResourceMemory: initMem.DeepCopy(),
+				},
+			},
+			TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
+			SecurityContext:          workerSecurityContext(opts, false),
+		}
+		if spec.WorkingDir != "" {
+			c.WorkingDir = spec.WorkingDir
+		}
+		out = append(out, c)
+	}
+	return out
 }
 
 func rdmaResource(opts Options) (corev1.ResourceName, resource.Quantity) {
@@ -626,20 +816,42 @@ func tolerations(spec *trainjobv1alpha1.TrainTaskSpec, opts Options) []corev1.To
 	return append(out, spec.Tolerations...)
 }
 
-func affinity(task *trainjobv1alpha1.TrainTask, r Round) *corev1.Affinity {
+func affinity(task *trainjobv1alpha1.TrainTask, r Round, queueEnabled bool) *corev1.Affinity {
 	a := &corev1.Affinity{}
+	roundSelector := &metav1.LabelSelector{
+		MatchLabels: map[string]string{
+			InstanceLabel: task.Name,
+			RunIDLabel:    strconv.Itoa(int(r.RunID)),
+			RoundLabel:    strconv.Itoa(int(r.Round)),
+		},
+	}
 	if task.Spec.Workers > 1 {
 		a.PodAntiAffinity = &corev1.PodAntiAffinity{
 			RequiredDuringSchedulingIgnoredDuringExecution: []corev1.PodAffinityTerm{{
-				LabelSelector: &metav1.LabelSelector{
-					MatchLabels: map[string]string{
-						InstanceLabel: task.Name,
-						RunIDLabel:    strconv.Itoa(int(r.RunID)),
-						RoundLabel:    strconv.Itoa(int(r.Round)),
-					},
-				},
-				TopologyKey: HostnameLabel,
+				LabelSelector: roundSelector.DeepCopy(),
+				TopologyKey:   HostnameLabel,
 			}},
+		}
+		// When Kueue is not managing TAS placement, fall back to PodAffinity for co-location.
+		if !queueEnabled {
+			if topoKey, required := effectiveTopology(task, r); topoKey != "" {
+				term := corev1.PodAffinityTerm{
+					LabelSelector: roundSelector.DeepCopy(),
+					TopologyKey:   topoKey,
+				}
+				if required {
+					a.PodAffinity = &corev1.PodAffinity{
+						RequiredDuringSchedulingIgnoredDuringExecution: []corev1.PodAffinityTerm{term},
+					}
+				} else {
+					a.PodAffinity = &corev1.PodAffinity{
+						PreferredDuringSchedulingIgnoredDuringExecution: []corev1.WeightedPodAffinityTerm{{
+							Weight:          100,
+							PodAffinityTerm: term,
+						}},
+					}
+				}
+			}
 		}
 	}
 
@@ -656,10 +868,39 @@ func affinity(task *trainjobv1alpha1.TrainTask, r Round) *corev1.Affinity {
 			},
 		}
 	}
-	if a.PodAntiAffinity == nil && a.NodeAffinity == nil {
+	if a.PodAntiAffinity == nil && a.PodAffinity == nil && a.NodeAffinity == nil {
 		return nil
 	}
 	return a
+}
+
+// TaskNetworkPolicy builds a per-task NetworkPolicy restricting worker ingress
+// to peer workers of the same TrainTask.
+func TaskNetworkPolicy(task *trainjobv1alpha1.TrainTask) *networkingv1.NetworkPolicy {
+	name := naming.QualifiedName(task.Name, "netpol")
+	selector := map[string]string{
+		TaskLabel:      task.Name,
+		ManagedByLabel: ManagedByValue,
+	}
+	return &networkingv1.NetworkPolicy{
+		Name:      name,
+		Namespace: task.Namespace,
+		Labels: map[string]string{
+			"app.kubernetes.io/name":      "trainjob",
+			"app.kubernetes.io/component": "network-isolation",
+			TaskLabel:                     task.Name,
+			ManagedByLabel:                ManagedByValue,
+		},
+		Spec: networkingv1.NetworkPolicySpec{
+			PodSelector: metav1.LabelSelector{MatchLabels: selector},
+			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress},
+			Ingress: []networkingv1.NetworkPolicyIngressRule{{
+				From: []networkingv1.NetworkPolicyPeer{{
+					PodSelector: &metav1.LabelSelector{MatchLabels: selector},
+				}},
+			}},
+		},
+	}
 }
 
 // TrainJob renders the TrainJob that hands the round to the Trainer controller.

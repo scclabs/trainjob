@@ -77,6 +77,41 @@ type TrainTaskGroupMember struct {
 	Spec TrainTaskSpec `json:"spec"`
 }
 
+// GroupFailurePolicy controls early-stop behavior when member tasks fail.
+type GroupFailurePolicy struct {
+	// MaxFailedTasks stops creating new trials and suspends remaining queued
+	// trials once failedTasks reaches this threshold.
+	// +optional
+	// +kubebuilder:validation:Minimum=1
+	MaxFailedTasks *int32 `json:"maxFailedTasks,omitempty"`
+
+	// FailFast is shorthand for MaxFailedTasks=1.
+	// +optional
+	FailFast bool `json:"failFast,omitempty"`
+}
+
+// GroupMetricSpec configures metric extraction and ranking across succeeded trials.
+type GroupMetricSpec struct {
+	// Name filters the structured JSON metric name to extract (empty accepts any).
+	// +optional
+	// +kubebuilder:validation:MaxLength=128
+	Name string `json:"name,omitempty"`
+
+	// Direction controls ranking order: "Maximize" (default) or "Minimize".
+	// +optional
+	// +kubebuilder:default="Maximize"
+	// +kubebuilder:validation:Enum=Maximize;Minimize
+	Direction string `json:"direction,omitempty"`
+}
+
+// TrialMetricResult records a succeeded member task's extracted metric.
+type TrialMetricResult struct {
+	// TaskName is the child TrainTask name.
+	TaskName string `json:"taskName"`
+	// Metric is the parsed measurement.
+	Metric BenchmarkMetric `json:"metric"`
+}
+
 // TrainTaskGroupSpec defines a batch of member TrainTasks or a hyperparameter sweep.
 // +kubebuilder:validation:XValidation:rule="(has(self.members) && size(self.members) > 0) != has(self.sweep)",message="exactly one of spec.members or spec.sweep must be set"
 type TrainTaskGroupSpec struct {
@@ -102,6 +137,14 @@ type TrainTaskGroupSpec struct {
 	// Suspend pauses active member tasks without deleting the group.
 	// +optional
 	Suspend bool `json:"suspend,omitempty"`
+
+	// FailurePolicy configures fail-fast or failure-count thresholds.
+	// +optional
+	FailurePolicy *GroupFailurePolicy `json:"failurePolicy,omitempty"`
+
+	// Metric configures optional metric extraction and top-trial ranking.
+	// +optional
+	Metric *GroupMetricSpec `json:"metric,omitempty"`
 }
 
 // TrainTaskGroupStatus summarizes progress across member TrainTasks.
@@ -112,6 +155,8 @@ type TrainTaskGroupStatus struct {
 	RunningTasks       int32               `json:"runningTasks,omitempty"`
 	SucceededTasks     int32               `json:"succeededTasks,omitempty"`
 	FailedTasks        int32               `json:"failedTasks,omitempty"`
+	BestTrial          *TrialMetricResult  `json:"bestTrial,omitempty"`
+	TopTrials          []TrialMetricResult `json:"topTrials,omitempty"`
 	ObservedGeneration int64               `json:"observedGeneration,omitempty"`
 	Conditions         []metav1.Condition  `json:"conditions,omitempty"`
 }

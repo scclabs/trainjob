@@ -43,11 +43,13 @@ spec:
             {{- end }}
             - --health-probe-bind-address=:8081
             - --gpu-node-label={{ .Values.controller.gpuNodeLabel }}
+            - --gpu-resource-name={{ .Values.controller.gpuResourceName | default "nvidia.com/gpu" }}
             - --gpu-toleration-keys={{ .Values.controller.gpuTolerationKeys }}
             - --shared-memory-ratio={{ .Values.controller.sharedMemoryRatio }}
             {{- if .Values.controller.workerServiceAccount }}
             - --worker-service-account={{ .Values.controller.workerServiceAccount }}
             {{- end }}
+            - --allow-custom-service-account={{ .Values.controller.allowCustomServiceAccount | default false }}
             {{- if .Values.controller.defaultQueueName }}
             - --default-queue-name={{ .Values.controller.defaultQueueName }}
             {{- end }}
@@ -60,6 +62,8 @@ spec:
             - --rdma-resource-name={{ .Values.controller.rdmaResourceName }}
             - --rdma-per-worker={{ .Values.controller.rdmaPerWorker }}
             - --default-master-port={{ .Values.controller.defaultMasterPort }}
+            - --default-checkpoint-grace-seconds={{ .Values.controller.defaultCheckpointGraceSeconds | default 120 }}
+            - --enable-task-network-policy={{ .Values.controller.enableTaskNetworkPolicy | default false }}
             {{- if ge (int .Values.controller.defaultTTLSecondsAfterFinished) 0 }}
             - --default-ttl-seconds-after-finished={{ .Values.controller.defaultTTLSecondsAfterFinished }}
             {{- end }}
@@ -70,6 +74,19 @@ spec:
             - {{ printf "--unhealthy-node-taints=%s" .Values.controller.unhealthyNodeTaints | quote }}
             {{- end }}
             - --enable-node-reporting={{ if hasKey .Values.controller "enableNodeReporting" }}{{ .Values.controller.enableNodeReporting }}{{ else }}true{{ end }}
+            {{- if .Values.controller.notificationWebhookURL }}
+            - {{ printf "--notification-webhook-url=%s" .Values.controller.notificationWebhookURL | quote }}
+            {{- end }}
+            {{- if .Values.controller.notificationEvents }}
+            - {{ printf "--notification-events=%s" .Values.controller.notificationEvents | quote }}
+            {{- end }}
+            {{- if .Values.controller.notificationAllowedHosts }}
+            - {{ printf "--notification-allowed-hosts=%s" .Values.controller.notificationAllowedHosts | quote }}
+            {{- end }}
+            - --metering-audit-log={{ .Values.controller.meteringAuditLog | default false }}
+            {{- if .Values.controller.meteringWebhookURL }}
+            - {{ printf "--metering-webhook-url=%s" .Values.controller.meteringWebhookURL | quote }}
+            {{- end }}
             - --kube-api-qps={{ .Values.controller.kubeAPIQPS | default 50 }}
             - --kube-api-burst={{ .Values.controller.kubeAPIBurst | default 100 }}
             - --concurrent-traintask-reconciles={{ .Values.controller.concurrentTrainTaskReconciles | default 16 }}

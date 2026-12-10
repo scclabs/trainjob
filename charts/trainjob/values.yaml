@@ -26,12 +26,16 @@ rbac:
 controller:
   # Node label carrying the accelerator type; used for node selection.
   gpuNodeLabel: nvidia.com/gpu.product
+  # Extended resource name requested for GPUs when not overridden by InstanceType.
+  gpuResourceName: nvidia.com/gpu
   # Taint keys the worker pods tolerate, comma-separated.
   gpuTolerationKeys: nvidia.com/gpu
   # Fraction of a worker's memory limit mounted as /dev/shm.
   sharedMemoryRatio: 0.5
   # ServiceAccount for worker pods; empty uses the namespace default.
   workerServiceAccount: ""
+  # Allow TrainTasks to specify a custom spec.serviceAccountName.
+  allowCustomServiceAccount: false
   # Kueue LocalQueue that admits tasks without the kueue.x-k8s.io/queue-name label.
   # The LocalQueue and its ClusterQueue are created by the cluster admin, not by
   # this chart. Empty means tasks are not queued through Kueue and their
@@ -54,6 +58,10 @@ controller:
   rdmaPerWorker: 1
   # Default torch rendezvous port injected as MASTER_PORT.
   defaultMasterPort: 29500
+  # Default terminationGracePeriodSeconds when spec.checkpoint is configured.
+  defaultCheckpointGraceSeconds: 120
+  # Create a per-TrainTask NetworkPolicy restricting worker ingress to peer workers.
+  enableTaskNetworkPolicy: false
   # Seconds after CompletionTime to clean up finished round objects (-1 disables).
   defaultTTLSecondsAfterFinished: -1
   # Comma-separated NodeConditions marking a node unhealthy, beyond NodeReady
@@ -66,6 +74,16 @@ controller:
   unhealthyNodeTaints: ""
   # Submit Suspected NodeReports to nodehealth.scclabs.dev on grey faults / user worker reports.
   enableNodeReporting: true
+  # Global webhook URL receiving TrainTask lifecycle notifications; empty disables.
+  notificationWebhookURL: ""
+  # Comma-separated lifecycle events sent to the global webhook; empty uses defaults.
+  notificationEvents: ""
+  # Comma-separated hostnames permitted for webhook notifications.
+  notificationAllowedHosts: ""
+  # Emit structured audit log records for every closed metering segment and guard deletion with a finalizer.
+  meteringAuditLog: false
+  # Optional HTTP endpoint receiving closed metering segment billing records.
+  meteringWebhookURL: ""
   # Kubernetes API client rate limits and per-controller concurrency.
   kubeAPIQPS: 50
   kubeAPIBurst: 100
@@ -83,6 +101,14 @@ metrics:
   enabled: true
   secure: true
   port: 8443
+  serviceMonitor:
+    enabled: false
+    interval: 30s
+    scrapeTimeout: 10s
+    additionalLabels: {}
+  prometheusRule:
+    enabled: false
+    additionalLabels: {}
 
 webhook:
   enabled: true

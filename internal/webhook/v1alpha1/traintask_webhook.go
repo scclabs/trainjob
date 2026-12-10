@@ -41,7 +41,8 @@ import (
 
 // TrainTaskWebhook validates TrainTask objects.
 type TrainTaskWebhook struct {
-	EnforceDefaultQueue bool
+	EnforceDefaultQueue       bool
+	AllowCustomServiceAccount bool
 }
 
 var _ admission.Validator[*trainjobv1alpha1.TrainTask] = &TrainTaskWebhook{}
@@ -144,6 +145,27 @@ func validateRunIDFrozenFields(oldSpec, newSpec *trainjobv1alpha1.TrainTaskSpec)
 	if !reflect.DeepEqual(oldSpec.MasterPort, newSpec.MasterPort) {
 		errs = append(errs, field.Forbidden(specPath.Child("masterPort"), "masterPort "+msg))
 	}
+	if !reflect.DeepEqual(oldSpec.ConfigMounts, newSpec.ConfigMounts) {
+		errs = append(errs, field.Forbidden(specPath.Child("configMounts"), "configMounts "+msg))
+	}
+	if !reflect.DeepEqual(oldSpec.ScratchMounts, newSpec.ScratchMounts) {
+		errs = append(errs, field.Forbidden(specPath.Child("scratchMounts"), "scratchMounts "+msg))
+	}
+	if !reflect.DeepEqual(oldSpec.InitContainers, newSpec.InitContainers) {
+		errs = append(errs, field.Forbidden(specPath.Child("initContainers"), "initContainers "+msg))
+	}
+	if !reflect.DeepEqual(oldSpec.Topology, newSpec.Topology) {
+		errs = append(errs, field.Forbidden(specPath.Child("topology"), "topology "+msg))
+	}
+	if !reflect.DeepEqual(oldSpec.Checkpoint, newSpec.Checkpoint) {
+		errs = append(errs, field.Forbidden(specPath.Child("checkpoint"), "checkpoint "+msg))
+	}
+	if oldSpec.ServiceAccountName != newSpec.ServiceAccountName {
+		errs = append(errs, field.Forbidden(specPath.Child("serviceAccountName"), "serviceAccountName "+msg))
+	}
+	if oldSpec.RuntimeClassName != newSpec.RuntimeClassName {
+		errs = append(errs, field.Forbidden(specPath.Child("runtimeClassName"), "runtimeClassName "+msg))
+	}
 	return errs
 }
 
@@ -177,7 +199,13 @@ func (w *TrainTaskWebhook) validate(task *trainjobv1alpha1.TrainTask) error {
 	errs = append(errs, validateEnv(spec.Env)...)
 	errs = append(errs, validateEnvFrom(spec.EnvFrom)...)
 	errs = append(errs, validateImagePullSecrets(spec.ImagePullSecrets)...)
-	errs = append(errs, validateMountsAndModels(spec.SharedStorage, spec.ModelMounts)...)
+	errs = append(errs, validateAllMounts(spec)...)
+	errs = append(errs, validateTopology(spec.Topology)...)
+	errs = append(errs, validateCheckpoint(spec.Checkpoint, spec.SharedStorage)...)
+	errs = append(errs, validateInitContainers(spec.InitContainers)...)
+	errs = append(errs, w.validateServiceAccount(spec.ServiceAccountName)...)
+	errs = append(errs, validateRuntimeClass(spec.RuntimeClassName)...)
+	errs = append(errs, validateNotifications(spec.Notifications)...)
 
 	if len(errs) > 0 {
 		return apierrors.NewInvalid(schema.GroupKind{
@@ -325,9 +353,34 @@ func validateImagePullSecrets(secrets []corev1.LocalObjectReference) field.Error
 	return errs
 }
 
-func validateMountsAndModels(storage []trainjobv1alpha1.StorageMount, models []trainjobv1alpha1.ModelMountSpec) field.ErrorList {
+func validateAllMounts(spec *trainjobv1alpha1.TrainTaskSpec) field.ErrorList {
 	var errs field.ErrorList
-	taken := make([]string, 0, len(storage)+len(models))
+	storage := spec.SharedStorage
+	models := spec.ModelMounts
+	configs := spec.ConfigMounts
+	scratches := spec.ScratchMounts
+	taken := make([]string, 0, len(storage)+len(models)+len(configs)+len(scratches))
+
+	checkPath := func(idx *field.Path, rawPath string) {
+		if err := naming.ValidateMountPath(rawPath); err != nil {
+			errs = append(errs, field.Invalid(idx, rawPath, err.Error()))
+			return
+		}
+		if naming.PathOverlaps(rawPath, naming.PlatformShmPath) {
+			errs = append(errs, field.Invalid(idx, rawPath,
+				"cannot mount over platform shared memory /dev/shm"))
+			return
+		}
+		cleaned := path.Clean(rawPath)
+		for _, prev := range taken {
+			if naming.PathOverlaps(cleaned, prev) {
+				errs = append(errs, field.Invalid(idx, rawPath,
+					fmt.Sprintf("overlaps with %s", prev)))
+			}
+		}
+		taken = append(taken, cleaned)
+	}
+
 	storagePath := field.NewPath("spec", "sharedStorage")
 	for i, m := range storage {
 		if strings.TrimSpace(m.ClaimName) == "" {
@@ -336,24 +389,7 @@ func validateMountsAndModels(storage []trainjobv1alpha1.StorageMount, models []t
 		if err := naming.ValidateSubPath(m.SubPath); err != nil {
 			errs = append(errs, field.Invalid(storagePath.Index(i).Child("subPath"), m.SubPath, err.Error()))
 		}
-		idx := storagePath.Index(i).Child("mountPath")
-		if err := naming.ValidateMountPath(m.MountPath); err != nil {
-			errs = append(errs, field.Invalid(idx, m.MountPath, err.Error()))
-			continue
-		}
-		if naming.PathOverlaps(m.MountPath, naming.PlatformShmPath) {
-			errs = append(errs, field.Invalid(idx, m.MountPath,
-				"cannot mount over platform shared memory /dev/shm"))
-			continue
-		}
-		cleaned := path.Clean(m.MountPath)
-		for _, prev := range taken {
-			if naming.PathOverlaps(cleaned, prev) {
-				errs = append(errs, field.Invalid(idx, m.MountPath,
-					fmt.Sprintf("overlaps with %s", prev)))
-			}
-		}
-		taken = append(taken, cleaned)
+		checkPath(storagePath.Index(i).Child("mountPath"), m.MountPath)
 	}
 
 	modelPath := field.NewPath("spec", "modelMounts")
@@ -371,24 +407,165 @@ func validateMountsAndModels(storage []trainjobv1alpha1.StorageMount, models []t
 		if mp == "" {
 			mp = "/models/" + m.ModelCache
 		}
-		idx := modelPath.Index(i).Child("mountPath")
-		if err := naming.ValidateMountPath(mp); err != nil {
-			errs = append(errs, field.Invalid(idx, m.MountPath, err.Error()))
-			continue
-		}
-		if naming.PathOverlaps(mp, naming.PlatformShmPath) {
-			errs = append(errs, field.Invalid(idx, m.MountPath,
-				"cannot mount over platform shared memory /dev/shm"))
-			continue
-		}
-		cleaned := path.Clean(mp)
-		for _, prev := range taken {
-			if naming.PathOverlaps(cleaned, prev) {
-				errs = append(errs, field.Invalid(idx, m.MountPath,
-					fmt.Sprintf("overlaps with %s", prev)))
+		checkPath(modelPath.Index(i).Child("mountPath"), mp)
+	}
+
+	configPath := field.NewPath("spec", "configMounts")
+	for i, m := range configs {
+		hasCM := strings.TrimSpace(m.ConfigMapName) != ""
+		hasSec := strings.TrimSpace(m.SecretName) != ""
+		switch {
+		case !hasCM && !hasSec:
+			errs = append(errs, field.Required(configPath.Index(i),
+				"must set either configMapName or secretName"))
+		case hasCM && hasSec:
+			errs = append(errs, field.Invalid(configPath.Index(i), "",
+				"cannot set both configMapName and secretName"))
+		case hasCM:
+			if err := naming.ValidateResourceName(m.ConfigMapName); err != nil {
+				errs = append(errs, field.Invalid(configPath.Index(i).Child("configMapName"), m.ConfigMapName, err.Error()))
+			}
+		case hasSec:
+			if err := naming.ValidateResourceName(m.SecretName); err != nil {
+				errs = append(errs, field.Invalid(configPath.Index(i).Child("secretName"), m.SecretName, err.Error()))
 			}
 		}
-		taken = append(taken, cleaned)
+		if m.DefaultMode != nil && (*m.DefaultMode < 0 || *m.DefaultMode > 0o777) {
+			errs = append(errs, field.Invalid(configPath.Index(i).Child("defaultMode"), *m.DefaultMode,
+				"defaultMode must be between 0 and 0777"))
+		}
+		checkPath(configPath.Index(i).Child("mountPath"), m.MountPath)
+	}
+
+	scratchPath := field.NewPath("spec", "scratchMounts")
+	for i, m := range scratches {
+		if m.Medium != "" && m.Medium != corev1.StorageMediumMemory {
+			errs = append(errs, field.Invalid(scratchPath.Index(i).Child("medium"), m.Medium,
+				"medium must be empty or Memory"))
+		}
+		if m.SizeLimit != nil && m.SizeLimit.Sign() <= 0 {
+			errs = append(errs, field.Invalid(scratchPath.Index(i).Child("sizeLimit"), m.SizeLimit.String(),
+				"sizeLimit must be greater than zero"))
+		}
+		checkPath(scratchPath.Index(i).Child("mountPath"), m.MountPath)
+	}
+	return errs
+}
+
+func validateTopology(topo *trainjobv1alpha1.TopologySpec) field.ErrorList {
+	if topo == nil {
+		return nil
+	}
+	var errs field.ErrorList
+	p := field.NewPath("spec", "topology")
+	if topo.Required != "" && topo.Preferred != "" {
+		errs = append(errs, field.Invalid(p, "", "required and preferred are mutually exclusive"))
+	}
+	if topo.Required != "" {
+		if err := naming.ValidateTopologyKey(topo.Required); err != nil {
+			errs = append(errs, field.Invalid(p.Child("required"), topo.Required, err.Error()))
+		}
+	}
+	if topo.Preferred != "" {
+		if err := naming.ValidateTopologyKey(topo.Preferred); err != nil {
+			errs = append(errs, field.Invalid(p.Child("preferred"), topo.Preferred, err.Error()))
+		}
+	}
+	return errs
+}
+
+func validateCheckpoint(ckpt *trainjobv1alpha1.CheckpointSpec, storage []trainjobv1alpha1.StorageMount) field.ErrorList {
+	if ckpt == nil {
+		return nil
+	}
+	var errs field.ErrorList
+	p := field.NewPath("spec", "checkpoint", "dir")
+	if err := naming.ValidateMountPath(ckpt.Dir); err != nil {
+		return append(errs, field.Invalid(p, ckpt.Dir, err.Error()))
+	}
+	if naming.PathOverlaps(ckpt.Dir, naming.PlatformShmPath) {
+		return append(errs, field.Invalid(p, ckpt.Dir, "checkpoint.dir cannot reside under /dev/shm"))
+	}
+	covered := false
+	for _, s := range storage {
+		if s.ReadOnly {
+			continue
+		}
+		if naming.ValidateMountPath(s.MountPath) == nil && naming.IsSubPath(s.MountPath, ckpt.Dir) {
+			covered = true
+			break
+		}
+	}
+	if !covered {
+		errs = append(errs, field.Invalid(p, ckpt.Dir,
+			"checkpoint.dir must reside under a writable spec.sharedStorage mountPath"))
+	}
+	return errs
+}
+
+func validateInitContainers(inits []trainjobv1alpha1.InitContainerSpec) field.ErrorList {
+	var errs field.ErrorList
+	seen := make(map[string]bool, len(inits))
+	p := field.NewPath("spec", "initContainers")
+	for i, ic := range inits {
+		ip := p.Index(i)
+		if err := naming.ValidateResourceName(ic.Name); err != nil {
+			errs = append(errs, field.Invalid(ip.Child("name"), ic.Name, err.Error()))
+		} else if ic.Name == render.NodeContainerName {
+			errs = append(errs, field.Forbidden(ip.Child("name"),
+				"initContainer name cannot collide with worker container name 'node'"))
+		} else if seen[ic.Name] {
+			errs = append(errs, field.Duplicate(ip.Child("name"), ic.Name))
+		}
+		seen[ic.Name] = true
+		if strings.TrimSpace(ic.Image) == "" {
+			errs = append(errs, field.Required(ip.Child("image"), "image is required"))
+		}
+		if len(ic.Command) == 0 || strings.TrimSpace(strings.Join(ic.Command, "")) == "" {
+			errs = append(errs, field.Required(ip.Child("command"), "command is required"))
+		}
+		errs = append(errs, validateEnv(ic.Env)...)
+		errs = append(errs, validateEnvFrom(ic.EnvFrom)...)
+	}
+	return errs
+}
+
+func (w *TrainTaskWebhook) validateServiceAccount(sa string) field.ErrorList {
+	if sa == "" {
+		return nil
+	}
+	p := field.NewPath("spec", "serviceAccountName")
+	if !w.AllowCustomServiceAccount {
+		return field.ErrorList{field.Forbidden(p,
+			"custom serviceAccountName is disabled by operator policy")}
+	}
+	if err := naming.ValidateResourceName(sa); err != nil {
+		return field.ErrorList{field.Invalid(p, sa, err.Error())}
+	}
+	return nil
+}
+
+func validateRuntimeClass(rc string) field.ErrorList {
+	if rc == "" {
+		return nil
+	}
+	if err := naming.ValidateResourceName(rc); err != nil {
+		return field.ErrorList{field.Invalid(field.NewPath("spec", "runtimeClassName"), rc, err.Error())}
+	}
+	return nil
+}
+
+func validateNotifications(n *trainjobv1alpha1.NotificationSpec) field.ErrorList {
+	if n == nil {
+		return nil
+	}
+	var errs field.ErrorList
+	p := field.NewPath("spec", "notifications", "webhookSecretRef")
+	if err := naming.ValidateResourceName(n.WebhookSecretRef.Name); err != nil {
+		errs = append(errs, field.Invalid(p.Child("name"), n.WebhookSecretRef.Name, err.Error()))
+	}
+	if strings.TrimSpace(n.WebhookSecretRef.Key) == "" {
+		errs = append(errs, field.Required(p.Child("key"), "key is required"))
 	}
 	return errs
 }
