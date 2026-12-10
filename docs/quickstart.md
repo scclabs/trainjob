@@ -1,6 +1,6 @@
 # TrainJob 快速入门
 
-适用 Chart `0.4.1`。本文是一条最短路径：**装好 → CPU 冒烟 → GPU 多机 → 会干预和排障**。字段全表见 [crd.md](crd.md)，运维细节见 [operations.md](operations.md)。
+本文是一条最短路径：**装好 → CPU 冒烟 → GPU 多机 → 会干预和排障**。字段全表见 [crd.md](crd.md)，运维细节见 [operations.md](operations.md)。
 
 | 角色 | 读哪节 |
 | --- | --- |
@@ -34,20 +34,20 @@ cert-manager 与 `selfsigned-cluster-issuer` 都存在：
 
 ```bash
 helm upgrade --install trainjob oci://ghcr.io/scclabs/charts/trainjob \
-  --version 0.4.1 -n trainjob-system --create-namespace
+  -n trainjob-system --create-namespace
 ```
 
 否则（无 cert-manager 或缺少该 ClusterIssuer）：
 
 ```bash
 helm upgrade --install trainjob oci://ghcr.io/scclabs/charts/trainjob \
-  --version 0.4.1 -n trainjob-system --create-namespace \
+  -n trainjob-system --create-namespace \
   --set webhook.enabled=false --set ingress.enabled=false
 ```
 
 `--set ingress.enabled=false` 是给 `helm upgrade` 场景兜底的（`ingress.enabled` 默认已经是 `false`）。关掉 webhook 不影响同一 `runID` 内的字段冻结，那部分由 CRD 的 CEL 校验兜底，见 §7。
 
-> 仓库内 `charts/trainjob/Chart.yaml` 的版本同为 `0.4.1`，从本地 chart 安装与从 GHCR 拉取的能力一致；`report-worker` / `report-node` 需要 `0.4.1`+。
+> 从仓库内本地 `charts/trainjob` 安装与从 GHCR 拉取的能力一致。
 
 安装后优先确认这几组会改变后续行为的值，其余见 [deployment.md](deployment.md)：
 
@@ -155,8 +155,6 @@ kubectl -n trainjob-demo annotate --overwrite traintask verify-basic trainjob.sc
 kubectl -n trainjob-demo annotate --overwrite traintask verify-basic trainjob.scclabs.dev/action=report-worker=0:$(date +%s)
 kubectl -n trainjob-demo annotate --overwrite traintask verify-basic trainjob.scclabs.dev/action=report-node=gn-01:$(date +%s)
 ```
-
-`report-worker` / `report-node` 从 `0.4.1` 起实现；更早的版本（如 `0.3.5`）上设置这两个注解不会生效。
 
 | 动作 | 效果 |
 | --- | --- |

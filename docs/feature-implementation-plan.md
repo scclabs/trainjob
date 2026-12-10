@@ -1,12 +1,12 @@
 # TrainJob 常见功能扩展实施方案
 
-> 本文档面向 `trainjob`（当前基线 `v0.4.1`，API Group `trainjob.scclabs.dev/v1alpha1`）的后续版本规划，结合大规模分布式 GPU 训练平台的典型生产诉求，梳理建议补齐的常见功能，并给出可直接落地的 API 设计、架构实现、安全约束、验收标准与分期路线图。
+> 本文档面向 `trainjob`（API Group `trainjob.scclabs.dev/v1alpha1`）的功能扩展规划，结合大规模分布式 GPU 训练平台的典型生产诉求，梳理建议补齐的常见功能，并给出可直接落地的 API 设计、架构实现、安全约束、验收标准与分期路线图。
 
 ---
 
 ## 1. 现状基线与设计边界
 
-### 1.1 已有核心能力（v0.4.1）
+### 1.1 已有核心能力
 
 当前项目已形成清晰的分布式训练编排闭环：
 
@@ -30,18 +30,18 @@
 
 ## 2. 建议功能总览与优先级矩阵
 
-| 编号 | 功能模块 | 优先级 | 解决的核心痛点 | 主要涉及代码目录 | 建议版本 |
+| 编号 | 功能模块 | 优先级 | 解决的核心痛点 | 主要涉及代码目录 | 交付阶段 |
 | --- | --- | --- | --- | --- | --- |
-| F1 | 拓扑感知调度（TAS） | **P0** | 多机 RDMA/NVLink 训练跨交换机/跨机房调度导致通信带宽腰斩 | `api/v1alpha1/`, `internal/render/`, `internal/webhook/` | v0.5.0 |
-| F2 | 训练僵死检测与主动看门狗 | **P0** | Pod 保持 Running 但 DataLoader 死锁或存储卡死导致 GPU 长期空转 | `api/v1alpha1/`, `internal/controller/`, `internal/metrics/` | v0.5.0 |
-| F3 | 优雅抢占与 Checkpoint 协同 | **P0** | 抢占或人工停止时缺少统一信号/钩子落盘，导致数小时训练进度丢失 | `api/v1alpha1/`, `internal/render/`, `internal/controller/` | v0.5.0 |
-| F4 | 受控容器编排扩展（文件挂载 / Scratch / InitContainer / SA） | **P0** | 无法挂载 ConfigMap/Secret 配置文件、本地 NVMe 临时盘或通过 InitContainer 拉取代码 | `api/v1alpha1/`, `internal/render/`, `internal/webhook/` | v0.5.0 |
-| F5 | 生命周期事件通知（Webhook Sink） | **P1** | 长任务终态、排队超时或节点故障缺少飞书/钉钉/Slack/回调推送 | `api/v1alpha1/`, `internal/notify/`（新增）, `cmd/main.go` | v0.6.0 |
-| F6 | 可观测性增强包（SLI 指标 + ServiceMonitor + 告警规则） | **P1** | 缺少排队/启动延迟分布、Goodput 指标及开箱即用的 Prometheus/Grafana 配置 | `internal/metrics/`, `charts/trainjob/templates/`, `docs/` | v0.6.0 |
-| F7 | 看板增强与 `kubectl-trainjob` CLI 插件 | **P1** | 看板仅支持单表只读，命令行手写 `--overwrite` 注解易错且缺日志聚合 | `internal/ui/`, `cmd/kubectl-trainjob/`（新增） | v0.6.0 |
-| F8 | `TrainTaskGroup` 高阶编排（Fail-Fast 与指标汇总） | **P1** | 批量实验配置错误时仍耗尽全部 256 个 trial，且缺少最优超参汇总 | `api/v1alpha1/`, `internal/controller/` | v0.6.0 |
-| F9 | 异构加速器抽象与弹性训练演进 | **P2** | `nvidia.com/gpu` 资源名硬编码，难以适配国产/异构卡与碎片算力弹性伸缩 | `internal/render/`, `cmd/main.go`, `api/v1alpha1/` | v0.7.0 |
-| F10 | 多租户网络隔离与计量账单可靠归档 | **P2** | 多租户缺少自动 NetworkPolicy 隔离，且 `TrainTask` 删除后计量段易丢失 | `internal/controller/`, `internal/render/`, `internal/metering/` | v0.7.0 |
+| F1 | 拓扑感知调度（TAS） | **P0** | 多机 RDMA/NVLink 训练跨交换机/跨机房调度导致通信带宽腰斩 | `api/v1alpha1/`, `internal/render/`, `internal/webhook/` | Phase 1 |
+| F2 | 训练僵死检测与主动看门狗 | **P0** | Pod 保持 Running 但 DataLoader 死锁或存储卡死导致 GPU 长期空转 | `api/v1alpha1/`, `internal/controller/`, `internal/metrics/` | Phase 1 |
+| F3 | 优雅抢占与 Checkpoint 协同 | **P0** | 抢占或人工停止时缺少统一信号/钩子落盘，导致数小时训练进度丢失 | `api/v1alpha1/`, `internal/render/`, `internal/controller/` | Phase 1 |
+| F4 | 受控容器编排扩展（文件挂载 / Scratch / InitContainer / SA） | **P0** | 无法挂载 ConfigMap/Secret 配置文件、本地 NVMe 临时盘或通过 InitContainer 拉取代码 | `api/v1alpha1/`, `internal/render/`, `internal/webhook/` | Phase 1 |
+| F5 | 生命周期事件通知（Webhook Sink） | **P1** | 长任务终态、排队超时或节点故障缺少飞书/钉钉/Slack/回调推送 | `api/v1alpha1/`, `internal/notify/`（新增）, `cmd/main.go` | Phase 2 |
+| F6 | 可观测性增强包（SLI 指标 + ServiceMonitor + 告警规则） | **P1** | 缺少排队/启动延迟分布、Goodput 指标及开箱即用的 Prometheus/Grafana 配置 | `internal/metrics/`, `charts/trainjob/templates/`, `docs/` | Phase 2 |
+| F7 | 看板增强与 `kubectl-trainjob` CLI 插件 | **P1** | 看板仅支持单表只读，命令行手写 `--overwrite` 注解易错且缺日志聚合 | `internal/ui/`, `cmd/kubectl-trainjob/`（新增） | Phase 2 |
+| F8 | `TrainTaskGroup` 高阶编排（Fail-Fast 与指标汇总） | **P1** | 批量实验配置错误时仍耗尽全部 256 个 trial，且缺少最优超参汇总 | `api/v1alpha1/`, `internal/controller/` | Phase 2 |
+| F9 | 异构加速器抽象与弹性训练演进 | **P2** | `nvidia.com/gpu` 资源名硬编码，难以适配国产/异构卡与碎片算力弹性伸缩 | `internal/render/`, `cmd/main.go`, `api/v1alpha1/` | Phase 3 |
+| F10 | 多租户网络隔离与计量账单可靠归档 | **P2** | 多租户缺少自动 NetworkPolicy 隔离，且 `TrainTask` 删除后计量段易丢失 | `internal/controller/`, `internal/render/`, `internal/metering/` | Phase 3 |
 
 ---
 
@@ -385,11 +385,11 @@ type GroupMetricSpec struct {
 
 ## 4. 演进路线图与分期交付计划
 
-| 阶段 | 目标版本 | 包含功能 | 核心交付价值 |
-| --- | --- | --- | --- |
-| **Phase 1：生产稳定性与编排补齐** | `v0.5.0` | F1 拓扑感知调度、F2 僵死检测、F3 Checkpoint 协同、F4 受控容器编排扩展 | 消除多机通信瓶颈与 GPU 静默空转，补齐真实训练任务的挂载与初始化刚需 |
-| **Phase 2：平台体验与可观测性** | `v0.6.0` | F5 生命周期通知、F6 可观测性增强包、F7 看板增强 + CLI 插件、F8 Group 高阶编排 | 降低算法工程师日常使用与排障成本，提供开箱即用的 SLI 监控告警体系 |
-| **Phase 3：异构算力与企业治理** | `v0.7.0` | F9 异构加速器抽象与弹性训练、F10 多租户网络隔离与计量归档 | 支持国产/异构卡混部与商业化多租户审计计费 |
+| 阶段 | 包含功能 | 核心交付价值 |
+| --- | --- | --- |
+| **Phase 1：生产稳定性与编排补齐** | F1 拓扑感知调度、F2 僵死检测、F3 Checkpoint 协同、F4 受控容器编排扩展 | 消除多机通信瓶颈与 GPU 静默空转，补齐真实训练任务的挂载与初始化刚需 |
+| **Phase 2：平台体验与可观测性** | F5 生命周期通知、F6 可观测性增强包、F7 看板增强 + CLI 插件、F8 Group 高阶编排 | 降低算法工程师日常使用与排障成本，提供开箱即用的 SLI 监控告警体系 |
+| **Phase 3：异构算力与企业治理** | F9 异构加速器抽象与弹性训练、F10 多租户网络隔离与计量归档 | 支持国产/异构卡混部与商业化多租户审计计费 |
 
 ---
 

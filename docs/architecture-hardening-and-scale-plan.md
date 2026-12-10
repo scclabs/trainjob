@@ -1,6 +1,6 @@
 # TrainJob 去耦、极简重构、极致性能与零缺陷安全实施方案
 
-> 本文档面向 `trainjob` 当前代码基线（约 20,000 行 Go 代码，含 `v0.4.1` 核心与新合入的 F1–F10 能力），围绕**外部项目去耦、架构与实现简化、历史设计清理、接口与文档强一致、数量级性能/资源/规模跃迁、零安全漏洞与零 Bug 保障**六大目标，给出基于代码现状审计的落地实施方案。
+> 本文档面向 `trainjob` 当前代码基线（约 20,000 行 Go 代码，含既有核心与 F1–F10 能力），围绕**外部项目去耦、架构与实现简化、历史设计清理、接口与文档强一致、数量级性能/资源/规模跃迁、零安全漏洞与零 Bug 保障**六大目标，给出基于代码现状审计的落地实施方案。
 
 ---
 
@@ -12,7 +12,7 @@
 | --- | --- | --- |
 | **外部耦合** | `charts/trainjob/templates/rbac.yaml` 静态绑定 `workspace.scclabs.dev`、`modelhub.scclabs.dev`、`nodehealth.scclabs.dev`；`internal/render/render.go` 硬编码 6 个 `workspace.scclabs.dev/*` 标签；核心 Reconciler 直接内嵌外部 CRD Schema | 无法作为纯独立项目脱离 scclabs 生态部署；RBAC 最小权限面过大 |
 | **实现复杂度** | `traintask_controller.go`（1652 行）、`render.go`（991 行）职责过载；CEL、Webhook、Controller 三处重复维护挂载/冻结校验 | 修改一个字段需同步改 4–5 处，易漂移、难维护 |
-| **历史遗留** | 文档散落 `0.3.5` / `0.4.1` 历史兼容说明；`Chart.yaml` 停留在 `0.4.1`；`TrainTaskGroup.members[].spec` 复用 `TrainTaskSpec` 导致 CRD 默认值覆盖 `template`；`action` 注解与 `spec.suspend`/`runID` 双入口并存 | 用户踩坑（如 `template.faultTolerance.autoRestart=false` 被成员默认值覆盖）、文档与实现失步 |
+| **历史遗留** | 文档散落历史版本兼容说明；`TrainTaskGroup.members[].spec` 复用 `TrainTaskSpec` 导致 CRD 默认值覆盖 `template`；`action` 注解与 `spec.suspend`/`runID` 双入口并存 | 用户踩坑（如 `template.faultTolerance.autoRestart=false` 被成员默认值覆盖）、文档与实现失步 |
 | **性能/资源/规模** | `metrics.Collect` 每次 scrape 全量 `List` + 拷贝；`ui` 每次请求全量 `List` + `O(N log N)` 排序；`JobSet` Informer 未加 `ManagedByLabel` 过滤缓存全集群对象；`stall.go` 同步调用 kubelet `GetLogs` 阻塞 Reconcile Worker | 万级任务下 scrape/UI 延迟飙升至秒级、RSS 膨胀、单节点 kubelet 卡顿拖垮整个控制器 |
 | **安全隐患** | ClusterRole 拥有全集群 `secrets: get`；`notify.ValidateWebhookURL` 仅校验字面 IP 易受 DNS Rebinding 与 302 重定向 SSRF 绕过；UI `:8082` 无鉴权且直接暴露 `lastFailureSummary`；`NetworkPolicy` 未限制 Egress 元数据访问 | 存在跨命名空间 Secret 越权读取、云元数据 SSRF 与日志敏感信息泄露风险 |
 | **潜在 Bug** | `Status().Update` 全量覆盖易冲突；`stallTracker` 满 2048 条直接 `clear()` 引发重探抖动；`TrainTaskGroup` 成员覆盖缺陷；缺乏 `-race`、Fuzz 与状态机不变量验证 | 高并发下偶发状态回退、误判或任务滞留 |
@@ -77,7 +77,7 @@
 2. **统一生命周期控制入口，废弃脆弱的字符串动作拼接**：
    - 保留 `trainjob.scclabs.dev/action` 注解向后兼容，但将 `report-worker` / `report-node` 与 `continue` / `rerun` 标准化为结构化子命令（`kubectl-trainjob`）与明确的 `spec` 控制字段，消除“同一动作两种写法”的认知负担。
 3. **清理散落的历史版本号说明与过时代码**：
-   - 清理 `docs/quickstart.md`、`docs/operations.md`、`docs/deployment.md`、`docs/architecture.md` 中过时的 `0.3.5` / `0.4.1` 兼容性注释；
+   - 清理 `docs/quickstart.md`、`docs/operations.md`、`docs/deployment.md`、`docs/architecture.md` 与 `README.md` 中的固定版本号与过时兼容性注释；
    - 统一 `charts/trainjob/Chart.yaml`、`README.md`、`docs/` 版本号并通过 CI 脚本校验版本一致；
    - 移除 `node_health.go`、`instancetype.go`、`modelmounts.go` 中重复的 `if r.UseFieldIndex ... else 全量 List` 样板代码，统一收敛为索引查询辅助函数（生产环境强制启用索引，禁止静默退化为全表扫描）。
 

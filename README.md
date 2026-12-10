@@ -12,17 +12,16 @@
 
 关键特性：
 - **成组排队与三层诊断容错**：支持 Kueue 整任务准入、`maxRestarts` / `maxPreemptions` / `maxNodeFailures` 三类独立预算、默认注入 `TORCH_NCCL_ASYNC_ERROR_HANDLING=1`、最先失败容器灰故障自动提交 `NodeReport` 与故障节点自动排除（`status.excludedNodes`）。
-- **计量与生命周期控制**：按段记录 `status.segments[]` 与实时 `LiveMeteredTotals`；支持 `suspend` 及 `stop`/`continue`/`rerun` 注解，`report-worker`/`report-node` 需 `0.4.1` 及以上（单一状态水位 `status.appliedAction`）。
+- **计量与生命周期控制**：按段记录 `status.segments[]` 与实时 `LiveMeteredTotals`；支持 `suspend` 及 `stop`/`continue`/`rerun`/`report-worker`/`report-node` 注解（单一状态水位 `status.appliedAction`）。
 - **平台目录集成**：支持 `instanceTypeRef`（内存展开 `workspace.scclabs.dev/v1alpha1` `InstanceType`）与 `modelMounts`（只读挂载同命名空间或跨命名空间 `ModelCache`）。
 - **可观测性**：内置只读看板（`:8082`，默认 `ingress.enabled=false` 安全不外露）与受 TokenReview/SubjectAccessReview 鉴权保护的 Prometheus 指标端点（`:8443`）。
 
 ## 快速开始
 
-使用 Helm 安装 `trainjob`（当前 Chart 版本 `0.4.1`）：
+使用 Helm 安装 `trainjob`：
 
 ```bash
 helm upgrade --install trainjob oci://ghcr.io/scclabs/charts/trainjob \
-  --version 0.4.1 \
   --namespace trainjob-system --create-namespace \
   --set ingress.host=trainjob.example.com
 ```
@@ -31,7 +30,6 @@ helm upgrade --install trainjob oci://ghcr.io/scclabs/charts/trainjob \
 
 ```bash
 helm upgrade --install trainjob oci://ghcr.io/scclabs/charts/trainjob \
-  --version 0.4.1 \
   --namespace trainjob-system --create-namespace \
   --set webhook.enabled=false --set ingress.enabled=false
 ```

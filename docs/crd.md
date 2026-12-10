@@ -77,7 +77,7 @@ spec:
 | --- | --- | --- |
 | [`examples/nccl-single-node.yaml`](../examples/nccl-single-node.yaml) | 单机 8 卡 `all_reduce_perf` | 8 卡节点、`nccl-tests` 镜像 |
 | [`examples/nccl-multi-node.yaml`](../examples/nccl-multi-node.yaml) | 双机 16 卡跨节点 NCCL（内嵌 CUDA 源码，由 `make example-multi-node` 生成） | 两个 8 卡 RDMA 节点、`nccl-tests` 开发镜像 |
-| [`examples/kueue/queues.yaml`](../examples/kueue/queues.yaml) | 通用 GPU 队列参考（`kueue.x-k8s.io/v1beta2`，配额 32） | Kueue v0.20.2+ |
+| [`examples/kueue/queues.yaml`](../examples/kueue/queues.yaml) | 通用 GPU 队列参考（`kueue.x-k8s.io/v1beta2`，配额 32） | Kueue |
 | [`examples/kueue/queues-gpu-small.yaml`](../examples/kueue/queues-gpu-small.yaml) | 小配额 GPU 队列（配额 3，供验收 05 使用） | Kueue |
 | [`examples/kueue/queues-cpu.yaml`](../examples/kueue/queues-cpu.yaml) | CPU 队列（cpu 2 / memory 6Gi，供验收 06 使用） | Kueue |
 | [`examples/kueue/kueue-wait-for-pods-ready.yaml`](../examples/kueue/kueue-wait-for-pods-ready.yaml) | Kueue `waitForPodsReady` 配置参考 | Kueue |
