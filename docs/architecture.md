@@ -58,11 +58,12 @@ Queued → Starting → Running → Succeeded
 | `Preempted` | Pod `Evicted`、Kueue 重新挂起、本轮 `TrainJob` 或健康节点 Pod 被删除 | `maxPreemptions` | `Recovering` / `Interrupted(PreemptionsExhausted)` |
 | `MaxRuntimeExceeded` | `meteredSeconds` 达上限（或外部 `activeDeadlineSeconds` 到期） | 无 | `Failed` |
 | `QueueTimeout` | 单次排队超 `queueTimeoutSeconds` | 无 | `Interrupted` |
+| `StallDetected` | 开启 `stallDetection` 且所有 worker 日志静默超阈值 | `maxRestarts`（`action=Fail` 时直接终止） | `Recovering` / `Failed` |
 | `UserStopped` | `suspend=true` 或 `stop` 注解 | 无 | `Stopped` |
 
 ## Conditions 与 Prometheus 指标
 
 - `TrainTask` Conditions：`Queued`（`Admitted` / `NotAdmitted` / `QueueTimeout`）、`WorkersReady`（`AllRunning` / `Stopped`）、`Stopped`、`InstanceTypeReady`、`ModelMountsReady`。
 - `TrainTaskGroup` / `BenchmarkSuite` Condition：`Ready`。
-- Prometheus 指标（端口 `8443`，默认 HTTPS+鉴权）：`trainjob_round_terminations_total{reason}`、`trainjob_task_terminal_total{phase,reason}`、`trainjob_tasks{phase}`、`trainjob_active_gpus`、`trainjob_excluded_nodes`、`trainjob_task_metered_seconds{namespace,name,run_id}`（终态保留 1h）、`trainjob_task_metered_gpu_seconds{namespace,name,run_id}`（终态保留 1h）、`trainjob_namespace_metered_gpu_seconds{namespace}`。
-- 只读看板（端口 `8082`）：`/`、`/api/tasks`、`/healthz`。
+- Prometheus 指标（端口 `8443`，默认 HTTPS+鉴权，Helm 支持可选 `ServiceMonitor`/`PrometheusRule`）：`trainjob_round_terminations_total{reason}`、`trainjob_task_terminal_total{phase,reason}`、`trainjob_queue_wait_seconds{queue}`、`trainjob_startup_seconds{instance_type}`、`trainjob_tasks{phase}`、`trainjob_active_gpus`、`trainjob_active_gpus_by_namespace{namespace,gpu_type}`、`trainjob_excluded_nodes`、`trainjob_task_metered_seconds{namespace,name,run_id}`（终态保留 1h）、`trainjob_task_metered_gpu_seconds{namespace,name,run_id}`（终态保留 1h）、`trainjob_namespace_metered_gpu_seconds{namespace}`。
+- 只读看板（端口 `8082`）：`/`、`/api/tasks`（支持 `namespace`/`phase`/`queue`/`limit`/`offset`）、`/api/tasks/{ns}/{name}`、`/api/groups`、`/api/benchmarks`、`/healthz`。

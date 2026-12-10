@@ -95,18 +95,20 @@ func (r *TrainTaskReconciler) openSegmentFromPods(task *trainjobv1alpha1.TrainTa
 }
 
 // closeSegment ends the open metered segment and trims old history past maxSegments.
-func (r *TrainTaskReconciler) closeSegment(task *trainjobv1alpha1.TrainTask, now time.Time, reason string) {
+// It returns a copy of the closed segment when a segment was closed, or nil otherwise.
+func (r *TrainTaskReconciler) closeSegment(task *trainjobv1alpha1.TrainTask, now time.Time, reason string) *trainjobv1alpha1.RunSegment {
 	if task.Status.SegmentStartedAt == nil || len(task.Status.Segments) == 0 {
-		return
+		return nil
 	}
 	seg := &task.Status.Segments[len(task.Status.Segments)-1]
 	if seg.EndedAt != nil {
-		return
+		return nil
 	}
 	seconds := max(int64(now.Sub(task.Status.SegmentStartedAt.Time).Seconds()), 0)
 	seg.MeteredSeconds = seconds
 	seg.EndedAt = timePtr(now)
 	seg.EndReason = reason
+	closed := *seg
 	task.Status.SegmentStartedAt = nil
 
 	for len(task.Status.Segments) > maxSegments {
@@ -116,6 +118,7 @@ func (r *TrainTaskReconciler) closeSegment(task *trainjobv1alpha1.TrainTask, now
 		task.Status.Segments = task.Status.Segments[1:]
 	}
 	r.recomputeMetered(task)
+	return &closed
 }
 
 // recomputeMetered refreshes persisted metered totals from archived + closed segments.

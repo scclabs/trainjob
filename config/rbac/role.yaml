@@ -17,6 +17,7 @@ rules:
   - ""
   resources:
   - pods/log
+  - secrets
   verbs:
   - get
 - apiGroups:
@@ -50,6 +51,18 @@ rules:
   verbs:
   - get
   - list
+  - watch
+- apiGroups:
+  - networking.k8s.io
+  resources:
+  - networkpolicies
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
   - watch
 - apiGroups:
   - nodehealth.scclabs.dev

@@ -102,6 +102,14 @@ spec:
 | `env` / `envFrom` | []EnvVar / []EnvFromSource | — | `env` 禁止覆盖保留名与 `PET_*` |
 | `sharedStorage` | []StorageMount | — | 读写/只读 PVC 挂载（只读共享数据集配置 `readOnly: true`） |
 | `modelMounts` | []ModelMountSpec | — | `{modelCache, mountPath, namespace}`，只读挂载 |
+| `configMounts` | []ConfigMount | — | `{configMapName\|secretName, mountPath, items, defaultMode}`，只读文件挂载（Secret 默认 `0400`） |
+| `scratchMounts` | []ScratchMount | — | `{mountPath, medium, sizeLimit}`，每 Pod 独立 `EmptyDir` 临时盘 |
+| `initContainers` | []InitContainerSpec | — | 最多 4 个受控前置容器（共享全部挂载、遵守 `strictWorkerSecurity`、不可申请 GPU/RDMA） |
+| `topology` | *TopologySpec | — | `{required\|preferred}`（互斥）：启用 Kueue 时注入 TAS 注解，否则降级为 `podAffinity` |
+| `checkpoint` | *CheckpointSpec | — | `{dir, preStopCommand}`：`dir` 须位于可写 `sharedStorage` 下，注入 `CHECKPOINT_DIR` 并默认提升宽限期至 `120s` |
+| `serviceAccountName` | string | — | 任务级 ServiceAccount（需开启 `--allow-custom-service-account`） |
+| `runtimeClassName` | string | — | 透传 worker Pod 的 Kubernetes `runtimeClassName` |
+| `notifications` | *NotificationSpec | — | `{webhookSecretRef: {name, key}, events}`，异步生命周期通知（仅允许引用同命名空间 Secret） |
 | `rdma` | *bool | 自动 | `workers > 1 && gpusPerWorker >= 8` 时默认开启 |
 | `masterPort` | int32 | `29500` | `1024–65535`，默认取 `--default-master-port` |
 | `terminationGracePeriodSeconds` | int64 | `30` | `0–3600` |
@@ -112,6 +120,7 @@ spec:
 | `faultTolerance.maxPreemptions` | int32 | `40` | `0–1000`（`Preempted`，不消耗 `maxRestarts`） |
 | `faultTolerance.queueTimeoutSeconds` | int64 | `86400` | `>= 60` |
 | `faultTolerance.maxRuntimeSeconds` | int64 | `604800` | `60–2592000`（按累计计量时长判定） |
+| `faultTolerance.stallDetection` | *StallDetectionSpec | — | `{enabled, logInactivitySeconds, action}`：日志静默僵死检测（默认 1800s，命中后 `Restart` 或 `Fail`） |
 | `suspend` | bool | `false` | 暂停/恢复任务 |
 | `runID` | int32 | `1` | `>= 1`，单调不减；递增时解锁全部冻结 worker 规格字段并触发重跑 |
 
@@ -121,8 +130,8 @@ spec:
 
 ### `TrainTaskGroup` (`trainjob.scclabs.dev/v1alpha1`, Namespaced)
 
-- `spec`：`template`（`TrainTaskSpec`）、`members`（`[]{name, spec}`，`name` 1–48 字符）与 `sweep`（`strategy: Grid|Random`、`envKeys`、`values`、`maxTrials` 1–256、`seed`）互斥、`maxParallelism`（`>= 1`）、`suspend`。
-- `status`：`phase`（`Pending` / `Running` / `Suspended` / `Succeeded` / `Failed`）、`totalTasks`、`queuedTasks`、`runningTasks`、`succeededTasks`、`failedTasks`、`conditions[]`。
+- `spec`：`template`（`TrainTaskSpec`）、`members`（`[]{name, spec}`，`name` 1–48 字符）与 `sweep`（`strategy: Grid|Random`、`envKeys`、`values`、`maxTrials` 1–256、`seed`）互斥、`maxParallelism`（`>= 1`）、`suspend`、`failurePolicy`（`{failFast, maxFailedTasks}` 达到失败阈值后停止调度并挂起剩余 trial）、`metric`（`{name, direction: Maximize|Minimize}` 提取并排序成功 trial 指标）。
+- `status`：`phase`（`Pending` / `Running` / `Suspended` / `Succeeded` / `Failed`）、`totalTasks`、`queuedTasks`、`runningTasks`、`succeededTasks`、`failedTasks`、`bestTrial`、`topTrials`（最多 10 条）、`conditions[]`。
 
 ### `BenchmarkSuite` (`trainjob.scclabs.dev/v1alpha1`, Namespaced)
 

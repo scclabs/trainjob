@@ -47,6 +47,20 @@ var (
 		Help: "Total number of TrainTasks entering a terminal phase.",
 	}, []string{"phase", "reason"})
 
+	// QueueWaitSeconds observes how long a round waited in the queue before admission.
+	QueueWaitSeconds = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "trainjob_queue_wait_seconds",
+		Help:    "Duration in seconds a TrainTask round waited in queue before admission.",
+		Buckets: []float64{1, 5, 15, 30, 60, 180, 600, 1800, 3600, 14400, 43200, 86400},
+	}, []string{"queue"})
+
+	// StartupSeconds observes how long a round took from admission to all workers Running.
+	StartupSeconds = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "trainjob_startup_seconds",
+		Help:    "Duration in seconds from admission until all workers are Running.",
+		Buckets: []float64{5, 15, 30, 60, 120, 180, 300, 600, 900},
+	}, []string{"instance_type"})
+
 	registerOnce sync.Once
 )
 
@@ -54,7 +68,12 @@ var (
 // controller-runtime Prometheus registry.
 func Register(reader client.Reader) {
 	registerOnce.Do(func() {
-		ctrlmetrics.Registry.MustRegister(RoundTerminationsTotal, TaskTerminalTotal)
+		ctrlmetrics.Registry.MustRegister(
+			RoundTerminationsTotal,
+			TaskTerminalTotal,
+			QueueWaitSeconds,
+			StartupSeconds,
+		)
 		if reader != nil {
 			ctrlmetrics.Registry.MustRegister(&TaskCollector{reader: reader})
 		}
@@ -126,6 +145,11 @@ var (
 		"Total metered GPU-seconds across all TrainTasks in a namespace.",
 		[]string{labelNamespace}, nil,
 	)
+	activeGPUsByNamespaceDesc = prometheus.NewDesc(
+		"trainjob_active_gpus_by_namespace",
+		"Total GPUs allocated to currently Running TrainTasks partitioned by namespace and GPU type.",
+		[]string{labelNamespace, "gpu_type"}, nil,
+	)
 )
 
 // Describe implements prometheus.Collector.
@@ -136,6 +160,7 @@ func (c *TaskCollector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- meteredSecondsDesc
 	ch <- meteredGPUSecondsDesc
 	ch <- namespaceMeteredGPUSecondsDesc
+	ch <- activeGPUsByNamespaceDesc
 }
 
 // Collect implements prometheus.Collector.
@@ -150,8 +175,13 @@ func (c *TaskCollector) Collect(ch chan<- prometheus.Metric) {
 		now = c.Now()
 	}
 
+	type nsGPUKey struct {
+		ns      string
+		gpuType string
+	}
 	phaseCounts := make(map[trainjobv1alpha1.TrainTaskPhase]float64, len(allPhases))
 	nsGPUSeconds := make(map[string]float64, 16)
+	activeGPUsByNS := make(map[nsGPUKey]float64, 16)
 	var activeGPUs float64
 	var excludedNodes float64
 
@@ -167,7 +197,18 @@ func (c *TaskCollector) Collect(ch chan<- prometheus.Metric) {
 			if t.Status.Resources != nil {
 				gpusPerWorker = t.Status.Resources.GPUsPerWorker
 			}
-			activeGPUs += float64(t.Spec.Workers * gpusPerWorker)
+			gpus := float64(t.Spec.Workers * gpusPerWorker)
+			activeGPUs += gpus
+			if gpus > 0 {
+				gpuType := t.Status.GPUType
+				if gpuType == "" {
+					gpuType = t.Spec.GPUType
+				}
+				if gpuType == "" {
+					gpuType = "unknown"
+				}
+				activeGPUsByNS[nsGPUKey{ns: t.Namespace, gpuType: gpuType}] += gpus
+			}
 		}
 		if !phase.IsTerminal() {
 			excludedNodes += float64(len(t.Status.ExcludedNodes))
@@ -195,6 +236,9 @@ func (c *TaskCollector) Collect(ch chan<- prometheus.Metric) {
 	}
 	for ns, total := range nsGPUSeconds {
 		ch <- prometheus.MustNewConstMetric(namespaceMeteredGPUSecondsDesc, prometheus.GaugeValue, total, ns)
+	}
+	for k, total := range activeGPUsByNS {
+		ch <- prometheus.MustNewConstMetric(activeGPUsByNamespaceDesc, prometheus.GaugeValue, total, k.ns, k.gpuType)
 	}
 	ch <- prometheus.MustNewConstMetric(activeGPUsDesc, prometheus.GaugeValue, activeGPUs)
 	ch <- prometheus.MustNewConstMetric(excludedNodesDesc, prometheus.GaugeValue, excludedNodes)

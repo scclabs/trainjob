@@ -19,8 +19,11 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strings"
 	"sync"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -35,6 +38,7 @@ import (
 
 	trainjobv1alpha1 "github.com/scclabs/trainjob/api/v1alpha1"
 	"github.com/scclabs/trainjob/internal/render"
+	"github.com/scclabs/trainjob/pkg/benchmark"
 	"github.com/scclabs/trainjob/pkg/sweep"
 )
 
@@ -44,12 +48,14 @@ const (
 
 	condGroupReady    = "Ready"
 	groupFanoutWorker = 16
+	maxTopTrials      = 10
 )
 
 // TrainTaskGroupReconciler expands TrainTaskGroup objects into owned TrainTasks.
 type TrainTaskGroupReconciler struct {
 	client.Client
 	Scheme                  *runtime.Scheme
+	LogReader               PodLogReader
 	UseFieldIndex           bool
 	MaxConcurrentReconciles int
 }
@@ -124,12 +130,24 @@ func (r *TrainTaskGroupReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, err
 	}
 
-	results, err := r.syncGroupTrials(ctx, &grp, trials, existingByName)
+	failureLimit := effectiveMaxFailedTasks(grp.Spec.FailurePolicy)
+	var preFailed int32
+	for _, cur := range existingByName {
+		if classifyPhase(cur) == trainjobv1alpha1.PhaseFailed {
+			preFailed++
+		}
+	}
+	failThresholdReached := failureLimit > 0 && preFailed >= failureLimit
+
+	results, err := r.syncGroupTrials(ctx, &grp, trials, existingByName, failThresholdReached)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 
 	queued, running, succeeded, failed := countTrialPhases(results)
+	if failureLimit > 0 && failed >= failureLimit {
+		failThresholdReached = true
+	}
 
 	total := int32(len(trials))
 	grp.Status.TotalTasks = total
@@ -137,17 +155,51 @@ func (r *TrainTaskGroupReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	grp.Status.RunningTasks = running
 	grp.Status.SucceededTasks = succeeded
 	grp.Status.FailedTasks = failed
-	grp.Status.Phase = summarizeGroupPhase(grp.Spec.Suspend, total, queued, running, succeeded, failed)
 
-	meta.SetStatusCondition(&grp.Status.Conditions, metav1.Condition{
-		Type:               condGroupReady,
-		Status:             metav1.ConditionTrue,
-		Reason:             string(grp.Status.Phase),
-		Message:            "Group tasks synchronized",
-		ObservedGeneration: grp.Generation,
-	})
+	if grp.Spec.Metric != nil {
+		r.updateGroupMetrics(ctx, &grp, results)
+	} else {
+		grp.Status.BestTrial = nil
+		grp.Status.TopTrials = nil
+	}
+
+	if failThresholdReached && !grp.Spec.Suspend {
+		grp.Status.Phase = trainjobv1alpha1.GroupPhaseFailed
+		meta.SetStatusCondition(&grp.Status.Conditions, metav1.Condition{
+			Type:               condGroupReady,
+			Status:             metav1.ConditionFalse,
+			Reason:             "FailureThresholdReached",
+			Message:            fmt.Sprintf("Stopped scheduling remaining trials after %d failures (limit %d)", failed, failureLimit),
+			ObservedGeneration: grp.Generation,
+		})
+	} else {
+		grp.Status.Phase = summarizeGroupPhase(grp.Spec.Suspend, total, queued, running, succeeded, failed)
+		meta.SetStatusCondition(&grp.Status.Conditions, metav1.Condition{
+			Type:               condGroupReady,
+			Status:             metav1.ConditionTrue,
+			Reason:             string(grp.Status.Phase),
+			Message:            "Group tasks synchronized",
+			ObservedGeneration: grp.Generation,
+		})
+	}
 
 	return ctrl.Result{}, r.updateGroupStatus(ctx, origStatus, &grp)
+}
+
+func effectiveMaxFailedTasks(policy *trainjobv1alpha1.GroupFailurePolicy) int32 {
+	if policy == nil {
+		return 0
+	}
+	limit := int32(0)
+	if policy.FailFast {
+		limit = 1
+	}
+	if policy.MaxFailedTasks != nil && *policy.MaxFailedTasks > 0 {
+		if limit == 0 || *policy.MaxFailedTasks < limit {
+			limit = *policy.MaxFailedTasks
+		}
+	}
+	return limit
 }
 
 func (r *TrainTaskGroupReconciler) syncGroupTrials(
@@ -155,6 +207,7 @@ func (r *TrainTaskGroupReconciler) syncGroupTrials(
 	grp *trainjobv1alpha1.TrainTaskGroup,
 	trials []sweep.TrialSpec,
 	existingByName map[string]*trainjobv1alpha1.TrainTask,
+	failThresholdReached bool,
 ) ([]*trainjobv1alpha1.TrainTask, error) {
 	maxParallel := int32(0)
 	if grp.Spec.MaxParallelism != nil && *grp.Spec.MaxParallelism > 0 {
@@ -180,6 +233,18 @@ func (r *TrainTaskGroupReconciler) syncGroupTrials(
 	var pending []syncOp
 	for i, trial := range trials {
 		cur := existingByName[trial.Name]
+		if failThresholdReached {
+			if cur == nil {
+				// Do not materialize remaining trials once failure threshold is hit.
+				continue
+			}
+			if !cur.Status.Phase.IsTerminal() && cur.Spec.WantsRunning() {
+				pending = append(pending, syncOp{idx: i, trial: trial, cur: cur, desiredRunning: false})
+				continue
+			}
+			results[i] = cur
+			continue
+		}
 		desiredRunning := nextTrialDesiredState(grp, cur, maxParallel, &activeSlots)
 		if cur == nil || ((!cur.Status.Phase.IsTerminal() || cur.Status.Phase == trainjobv1alpha1.PhaseStopped) &&
 			cur.Spec.WantsRunning() != desiredRunning) {
@@ -400,10 +465,122 @@ func (r *TrainTaskGroupReconciler) updateGroupStatus(
 	return r.Status().Update(ctx, grp)
 }
 
+func (r *TrainTaskGroupReconciler) updateGroupMetrics(
+	ctx context.Context,
+	grp *trainjobv1alpha1.TrainTaskGroup,
+	results []*trainjobv1alpha1.TrainTask,
+) {
+	if grp.Spec.Metric == nil {
+		return
+	}
+	cached := make(map[string]trainjobv1alpha1.BenchmarkMetric, len(grp.Status.TopTrials))
+	for _, t := range grp.Status.TopTrials {
+		cached[t.TaskName] = t.Metric
+	}
+
+	collected := make([]trainjobv1alpha1.TrialMetricResult, 0, len(results))
+	for _, tk := range results {
+		if tk == nil || tk.Status.Phase != trainjobv1alpha1.PhaseSucceeded {
+			continue
+		}
+		if m, ok := cached[tk.Name]; ok {
+			collected = append(collected, trainjobv1alpha1.TrialMetricResult{TaskName: tk.Name, Metric: m})
+			continue
+		}
+		m, ok := r.extractTrialMetric(ctx, tk, grp.Spec.Metric.Name)
+		if !ok {
+			continue
+		}
+		collected = append(collected, trainjobv1alpha1.TrialMetricResult{TaskName: tk.Name, Metric: *m})
+	}
+
+	if len(collected) == 0 {
+		grp.Status.BestTrial = nil
+		grp.Status.TopTrials = nil
+		return
+	}
+
+	minimize := strings.EqualFold(grp.Spec.Metric.Direction, "Minimize")
+	slices.SortStableFunc(collected, func(a, b trainjobv1alpha1.TrialMetricResult) int {
+		vi, oki := benchmark.ParseFloat(a.Metric.Value)
+		vj, okj := benchmark.ParseFloat(b.Metric.Value)
+		if oki != okj {
+			if oki {
+				return -1
+			}
+			return 1
+		}
+		if vi != vj {
+			if minimize {
+				if vi < vj {
+					return -1
+				}
+				return 1
+			}
+			if vi > vj {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a.TaskName, b.TaskName)
+	})
+
+	if len(collected) > maxTopTrials {
+		collected = collected[:maxTopTrials]
+	}
+	best := collected[0]
+	grp.Status.BestTrial = &best
+	grp.Status.TopTrials = collected
+}
+
+func (r *TrainTaskGroupReconciler) extractTrialMetric(
+	ctx context.Context,
+	task *trainjobv1alpha1.TrainTask,
+	wantName string,
+) (*trainjobv1alpha1.BenchmarkMetric, bool) {
+	if r.LogReader == nil {
+		return nil, false
+	}
+	var podName string
+	for _, w := range task.Status.Workers {
+		if w.WorkerIndex == 0 && w.Name != "" {
+			podName = w.Name
+			break
+		}
+	}
+	if podName == "" && len(task.Status.Workers) > 0 {
+		podName = task.Status.Workers[0].Name
+	}
+	if podName == "" {
+		var pods corev1.PodList
+		if err := r.List(ctx, &pods, client.InNamespace(task.Namespace),
+			client.MatchingLabels{render.TaskLabel: task.Name}); err == nil && len(pods.Items) > 0 {
+			podName = pods.Items[0].Name
+		}
+	}
+	if podName == "" {
+		return nil, false
+	}
+	out, err := r.LogReader(ctx, task.Namespace, podName, render.NodeContainerName)
+	if err != nil {
+		return nil, false
+	}
+	m, ok := benchmark.ParseMetric(out)
+	if !ok {
+		return nil, false
+	}
+	if wantName != "" && !strings.EqualFold(m.Name, wantName) {
+		return nil, false
+	}
+	return m, true
+}
+
 func equalGroupStatus(a, b *trainjobv1alpha1.TrainTaskGroupStatus) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
+	bestEqual := (a.BestTrial == nil && b.BestTrial == nil) ||
+		(a.BestTrial != nil && b.BestTrial != nil && *a.BestTrial == *b.BestTrial)
 	return a.Phase == b.Phase &&
 		a.TotalTasks == b.TotalTasks &&
 		a.QueuedTasks == b.QueuedTasks &&
@@ -411,6 +588,8 @@ func equalGroupStatus(a, b *trainjobv1alpha1.TrainTaskGroupStatus) bool {
 		a.SucceededTasks == b.SucceededTasks &&
 		a.FailedTasks == b.FailedTasks &&
 		a.ObservedGeneration == b.ObservedGeneration &&
+		bestEqual &&
+		slices.Equal(a.TopTrials, b.TopTrials) &&
 		equalConditions(a.Conditions, b.Conditions)
 }
 

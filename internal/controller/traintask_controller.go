@@ -47,7 +47,9 @@ import (
 	trainerv1alpha1 "github.com/kubeflow/trainer/v2/pkg/apis/trainer/v1alpha1"
 
 	trainjobv1alpha1 "github.com/scclabs/trainjob/api/v1alpha1"
+	"github.com/scclabs/trainjob/internal/metering"
 	"github.com/scclabs/trainjob/internal/metrics"
+	"github.com/scclabs/trainjob/internal/notify"
 	"github.com/scclabs/trainjob/internal/render"
 )
 
@@ -68,6 +70,10 @@ const (
 	// report-node=<node>:<id>). Deduped solely via status.appliedAction.
 	AnnotationAction = "trainjob.scclabs.dev/action"
 
+	// MeteringFinalizer ensures open billing segments are flushed to MeteringSink
+	// before a TrainTask is deleted.
+	MeteringFinalizer = "trainjob.scclabs.dev/metering-finalizer"
+
 	taskLabel  = render.TaskLabel
 	roundLabel = render.RoundLabel
 
@@ -84,16 +90,20 @@ type TrainTaskReconciler struct {
 	Recorder recorder.EventRecorder
 
 	GPULabel                       string
+	GPUResourceName                string
 	GPUTolerationKeys              []string
 	SharedMemoryRatio              float64
 	ServiceAccountName             string
+	AllowCustomServiceAccount      bool
 	RDMAResourceName               string
 	RDMAPerWorker                  int32
 	DefaultMasterPort              int32
+	DefaultCheckpointGraceSeconds  int64
 	DefaultQueueName               string
 	EnforceDefaultQueue            bool
 	DisallowHostNetwork            bool
 	RelaxedWorkerSecurity          bool
+	EnableTaskNetworkPolicy        bool
 	AllowedModelNamespaces         []string
 	DefaultTTLSecondsAfterFinished *int32
 
@@ -103,6 +113,15 @@ type TrainTaskReconciler struct {
 	// DisableNodeReporting turns off automatic/manual NodeReport submission.
 	DisableNodeReporting bool
 
+	// LogTimestampReader reads worker container log timestamps for active stall detection.
+	LogTimestampReader LogTimestampReader
+
+	// Notifier dispatches asynchronous lifecycle webhooks.
+	Notifier *notify.Notifier
+
+	// MeteringSink persists closed run segments for durable billing audit.
+	MeteringSink metering.Sink
+
 	// UseFieldIndex enables O(1) indexed lookups when registered with a Manager.
 	UseFieldIndex bool
 
@@ -111,6 +130,8 @@ type TrainTaskReconciler struct {
 
 	// Now is overridable for tests.
 	Now func() time.Time
+
+	stall stallTracker
 }
 
 // +kubebuilder:rbac:groups=trainjob.scclabs.dev,resources=traintasks,verbs=get;list;watch;create;update;delete
@@ -122,7 +143,10 @@ type TrainTaskReconciler struct {
 // +kubebuilder:rbac:groups=jobset.x-k8s.io,resources=jobsets,verbs=get;list;watch
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch
+// +kubebuilder:rbac:groups="",resources=pods/log,verbs=get
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=get
 // +kubebuilder:rbac:groups="",resources=nodes,verbs=get;list;watch
+// +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 // +kubebuilder:rbac:groups=workspace.scclabs.dev,resources=instancetypes,verbs=get;list;watch
@@ -137,7 +161,33 @@ func (r *TrainTaskReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	if !task.DeletionTimestamp.IsZero() {
+		if controllerutil.ContainsFinalizer(&task, MeteringFinalizer) {
+			if seg := r.closeSegment(&task, r.now(), trainjobv1alpha1.ReasonUserStopped); seg != nil && r.MeteringSink != nil {
+				if err := r.MeteringSink.Emit(ctx, metering.NewRecord(&task, *seg)); err != nil {
+					logger.Error(err, "Failed to flush metering segment on TrainTask deletion", "trainTask", task.Name)
+				}
+			}
+			r.stall.delete(task.Namespace + "/" + task.Name)
+			controllerutil.RemoveFinalizer(&task, MeteringFinalizer)
+			if err := r.Update(ctx, &task); err != nil {
+				if apierrors.IsConflict(err) {
+					return ctrl.Result{RequeueAfter: time.Second}, nil
+				}
+				return ctrl.Result{}, err
+			}
+		}
 		return ctrl.Result{}, nil
+	}
+
+	if r.MeteringSink != nil && !controllerutil.ContainsFinalizer(&task, MeteringFinalizer) {
+		controllerutil.AddFinalizer(&task, MeteringFinalizer)
+		if err := r.Update(ctx, &task); err != nil {
+			if apierrors.IsConflict(err) {
+				return ctrl.Result{RequeueAfter: time.Second}, nil
+			}
+			return ctrl.Result{}, err
+		}
+		return ctrl.Result{RequeueAfter: time.Second}, nil
 	}
 
 	now := r.now()
@@ -179,7 +229,7 @@ func (r *TrainTaskReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			}
 			return ctrl.Result{}, err
 		}
-		delta.apply(r, &task)
+		delta.apply(ctx, r, &task)
 		logger.V(1).Info("Updated TrainTask status", "trainTask", task.Name, "phase", task.Status.Phase,
 			"run", task.Status.RunID, "round", task.Status.Round)
 	}
@@ -378,17 +428,20 @@ func (r *TrainTaskReconciler) startOrQueue(ctx context.Context, task, effective 
 
 func (r *TrainTaskReconciler) renderOptions() render.Options {
 	return render.Options{
-		GPULabel:              r.GPULabel,
-		GPUTolerationKeys:     r.GPUTolerationKeys,
-		SharedMemoryRatio:     r.SharedMemoryRatio,
-		ServiceAccountName:    r.ServiceAccountName,
-		DefaultQueueName:      r.DefaultQueueName,
-		EnforceDefaultQueue:   r.EnforceDefaultQueue,
-		RDMAResourceName:      r.RDMAResourceName,
-		RDMAPerWorker:         r.RDMAPerWorker,
-		DefaultMasterPort:     r.DefaultMasterPort,
-		DisallowHostNetwork:   r.DisallowHostNetwork,
-		RelaxedWorkerSecurity: r.RelaxedWorkerSecurity,
+		GPULabel:                      r.GPULabel,
+		GPUResourceName:               r.GPUResourceName,
+		GPUTolerationKeys:             r.GPUTolerationKeys,
+		SharedMemoryRatio:             r.SharedMemoryRatio,
+		ServiceAccountName:            r.ServiceAccountName,
+		AllowCustomServiceAccount:     r.AllowCustomServiceAccount,
+		DefaultQueueName:              r.DefaultQueueName,
+		EnforceDefaultQueue:           r.EnforceDefaultQueue,
+		RDMAResourceName:              r.RDMAResourceName,
+		RDMAPerWorker:                 r.RDMAPerWorker,
+		DefaultMasterPort:             r.DefaultMasterPort,
+		DefaultCheckpointGraceSeconds: r.DefaultCheckpointGraceSeconds,
+		DisallowHostNetwork:           r.DisallowHostNetwork,
+		RelaxedWorkerSecurity:         r.RelaxedWorkerSecurity,
 	}
 }
 
@@ -405,11 +458,30 @@ func (r *TrainTaskReconciler) queueExpired(task *trainjobv1alpha1.TrainTask,
 	task.Status.CompletionTime = timePtr(now)
 	r.setCondition(task, ConditionQueued, metav1.ConditionFalse, trainjobv1alpha1.ReasonQueueTimeout, "queue timeout")
 	delta.terminalTransition(trainjobv1alpha1.PhaseInterrupted, trainjobv1alpha1.ReasonQueueTimeout)
+	delta.deferNotification(string(trainjobv1alpha1.PhaseInterrupted))
+	delta.deferNotification(trainjobv1alpha1.ReasonQueueTimeout)
 	delta.deferEvent(corev1.EventTypeWarning, "QueueTimeout", "task waited longer than the queue timeout")
 	return true
 }
 
+func (r *TrainTaskReconciler) ensureTaskNetworkPolicy(ctx context.Context, task *trainjobv1alpha1.TrainTask) error {
+	if !r.EnableTaskNetworkPolicy {
+		return nil
+	}
+	np := render.TaskNetworkPolicy(task)
+	if err := controllerutil.SetControllerReference(task, np, r.Scheme); err != nil {
+		return err
+	}
+	if err := r.Create(ctx, np); err != nil && !apierrors.IsAlreadyExists(err) {
+		return fmt.Errorf("create network policy: %w", err)
+	}
+	return nil
+}
+
 func (r *TrainTaskReconciler) startRound(ctx context.Context, task, effective *trainjobv1alpha1.TrainTask, round render.Round) (*trainerv1alpha1.TrainJob, error) {
+	if err := r.ensureTaskNetworkPolicy(ctx, task); err != nil {
+		return nil, err
+	}
 	opts := r.renderOptions()
 
 	rt := render.TrainingRuntime(effective, round, opts)
@@ -471,6 +543,13 @@ func (r *TrainTaskReconciler) observeRound(ctx context.Context, task *trainjobv1
 			r.setCondition(task, ConditionQueued, metav1.ConditionFalse, ConditionReasonNotAdmitted, "waiting for Kueue admission")
 			return ctrl.Result{RequeueAfter: queueRequeue}, nil
 		}
+		if task.Status.QueuedSince != nil {
+			qName := render.QueueName(task, r.renderOptions())
+			if qName == "" {
+				qName = "none"
+			}
+			delta.observeQueueWait(qName, max(now.Sub(task.Status.QueuedSince.Time).Seconds(), 0))
+		}
 		task.Status.Phase = trainjobv1alpha1.PhaseStarting
 		task.Status.QueuedSince = nil
 		if task.Status.StartingSince == nil {
@@ -489,6 +568,13 @@ func (r *TrainTaskReconciler) observeRound(ctx context.Context, task *trainjobv1
 
 	if task.Status.Phase == trainjobv1alpha1.PhaseStarting || task.Status.Phase == trainjobv1alpha1.PhaseRecovering {
 		if allRunning(pods, int(task.Spec.Workers)) {
+			if task.Status.StartingSince != nil {
+				it := task.Status.InstanceType
+				if it == "" {
+					it = "custom"
+				}
+				delta.observeStartup(it, max(now.Sub(task.Status.StartingSince.Time).Seconds(), 0))
+			}
 			r.markRunning(task, pods, now)
 			delta.deferEvent(corev1.EventTypeNormal, "Running", "all workers are running")
 			return r.runningRequeueResult(task, now), nil
@@ -513,20 +599,45 @@ func (r *TrainTaskReconciler) observeRound(ctx context.Context, task *trainjobv1
 	if failed := r.detectWorkerFailure(ctx, task, round, pods, now, delta); failed != "" {
 		return r.finishRound(ctx, task, round, now, failed, "", delta), nil
 	}
+	if stalled, summary, stallRequeue := r.checkStall(ctx, task, pods, now); stalled {
+		task.Status.LastFailureSummary = summary
+		if cfg := task.Spec.FaultTolerance.StallDetection; cfg != nil && cfg.Action == "Fail" {
+			r.endRun(task, now, trainjobv1alpha1.ReasonStallDetected, delta)
+			task.Status.Message = "失败：检测到训练僵死，任务终止"
+			return r.maybeCleanupTTL(ctx, task, now), nil
+		}
+		return r.finishRound(ctx, task, round, now, trainjobv1alpha1.ReasonStallDetected, "", delta), nil
+	} else if stallRequeue > 0 {
+		res := r.runningRequeueResult(task, now)
+		if res.RequeueAfter == 0 || stallRequeue < res.RequeueAfter {
+			res.RequeueAfter = stallRequeue
+		}
+		return res, nil
+	}
 
 	return r.runningRequeueResult(task, now), nil
 }
 
 // runningRequeueResult schedules a single wakeup at MaxRuntimeSeconds deadline
-// rather than polling and writing status every 30s.
+// (or the stall-detection probe interval when enabled) rather than polling
+// and writing status every 30s.
 func (r *TrainTaskReconciler) runningRequeueResult(task *trainjobv1alpha1.TrainTask, now time.Time) ctrl.Result {
-	limit := task.Spec.FaultTolerance.MaxRuntimeSeconds
-	if limit <= 0 {
+	var requeue time.Duration
+	if limit := task.Spec.FaultTolerance.MaxRuntimeSeconds; limit > 0 {
+		liveSec, _ := task.Status.LiveMeteredTotals(now)
+		rem := max(limit-liveSec, 1)
+		requeue = time.Duration(rem) * time.Second
+	}
+	if threshold := effectiveStallThreshold(task.Spec.FaultTolerance.StallDetection); threshold > 0 && r.LogTimestampReader != nil {
+		probe := min(max(threshold/3, 15*time.Second), 5*time.Minute)
+		if requeue == 0 || probe < requeue {
+			requeue = probe
+		}
+	}
+	if requeue == 0 {
 		return ctrl.Result{}
 	}
-	liveSec, _ := task.Status.LiveMeteredTotals(now)
-	rem := max(limit-liveSec, 1)
-	return ctrl.Result{RequeueAfter: time.Duration(rem) * time.Second}
+	return ctrl.Result{RequeueAfter: requeue}
 }
 
 type deferredEvent struct {
@@ -535,11 +646,25 @@ type deferredEvent struct {
 	message   string
 }
 
+type queueWaitObs struct {
+	queue   string
+	seconds float64
+}
+
+type startupObs struct {
+	instanceType string
+	seconds      float64
+}
+
 type roundMetricDelta struct {
 	roundTerminations map[string]int
 	taskTerminal      map[terminalKey]int
 	deletions         []render.Round
 	events            []deferredEvent
+	queueWaits        []queueWaitObs
+	startups          []startupObs
+	notifications     []string
+	closedSegments    []trainjobv1alpha1.RunSegment
 }
 
 func (d *roundMetricDelta) deferDelete(round render.Round) {
@@ -548,6 +673,26 @@ func (d *roundMetricDelta) deferDelete(round render.Round) {
 
 func (d *roundMetricDelta) deferEvent(eventType, reason, message string) {
 	d.events = append(d.events, deferredEvent{eventType: eventType, reason: reason, message: message})
+}
+
+func (d *roundMetricDelta) observeQueueWait(queue string, seconds float64) {
+	d.queueWaits = append(d.queueWaits, queueWaitObs{queue: queue, seconds: seconds})
+}
+
+func (d *roundMetricDelta) observeStartup(instanceType string, seconds float64) {
+	d.startups = append(d.startups, startupObs{instanceType: instanceType, seconds: seconds})
+}
+
+func (d *roundMetricDelta) deferNotification(event string) {
+	if event != "" {
+		d.notifications = append(d.notifications, event)
+	}
+}
+
+func (d *roundMetricDelta) recordClosedSegment(seg *trainjobv1alpha1.RunSegment) {
+	if seg != nil {
+		d.closedSegments = append(d.closedSegments, *seg)
+	}
 }
 
 func (r *TrainTaskReconciler) runDeferredDeletes(ctx context.Context, task *trainjobv1alpha1.TrainTask, delta *roundMetricDelta) {
@@ -576,19 +721,43 @@ func (d *roundMetricDelta) terminalTransition(phase trainjobv1alpha1.TrainTaskPh
 	d.taskTerminal[terminalKey{phase: string(phase), reason: reason}]++
 }
 
-func (d *roundMetricDelta) apply(r *TrainTaskReconciler, task *trainjobv1alpha1.TrainTask) {
+func (d *roundMetricDelta) apply(ctx context.Context, r *TrainTaskReconciler, task *trainjobv1alpha1.TrainTask) {
 	for reason, n := range d.roundTerminations {
 		metrics.RoundTerminationsTotal.WithLabelValues(reason).Add(float64(n))
 	}
 	for key, n := range d.taskTerminal {
 		metrics.TaskTerminalTotal.WithLabelValues(key.phase, key.reason).Add(float64(n))
 	}
+	for _, obs := range d.queueWaits {
+		metrics.QueueWaitSeconds.WithLabelValues(obs.queue).Observe(obs.seconds)
+	}
+	for _, obs := range d.startups {
+		metrics.StartupSeconds.WithLabelValues(obs.instanceType).Observe(obs.seconds)
+	}
 	for _, ev := range d.events {
 		r.event(task, ev.eventType, ev.reason, ev.message)
+	}
+	if r.Notifier != nil {
+		for _, ev := range d.notifications {
+			r.Notifier.Notify(task, ev)
+		}
+	}
+	if r.MeteringSink != nil {
+		logger := log.FromContext(ctx)
+		for _, seg := range d.closedSegments {
+			if err := r.MeteringSink.Emit(ctx, metering.NewRecord(task, seg)); err != nil {
+				logger.Error(err, "Failed to emit TrainTask metering record",
+					"trainTask", task.Name, "runID", seg.RunID, "round", seg.Round)
+			}
+		}
 	}
 	clear(d.roundTerminations)
 	clear(d.taskTerminal)
 	d.events = nil
+	d.queueWaits = nil
+	d.startups = nil
+	d.notifications = nil
+	d.closedSegments = nil
 }
 
 // finishRound closes the segment, computes budgets, and schedules round deletion
@@ -597,7 +766,7 @@ func (r *TrainTaskReconciler) finishRound(ctx context.Context, task *trainjobv1a
 	round render.Round, now time.Time, reason string, preemptNote string,
 	delta *roundMetricDelta) ctrl.Result {
 
-	r.closeSegment(task, now, reason)
+	delta.recordClosedSegment(r.closeSegment(task, now, reason))
 	delta.roundTermination(reason)
 
 	if reason == trainjobv1alpha1.ReasonSucceeded {
@@ -606,6 +775,7 @@ func (r *TrainTaskReconciler) finishRound(ctx context.Context, task *trainjobv1a
 		task.Status.Message = "成功：所有 worker 正常退出"
 		task.Status.CompletionTime = timePtr(now)
 		delta.terminalTransition(trainjobv1alpha1.PhaseSucceeded, reason)
+		delta.deferNotification(string(trainjobv1alpha1.PhaseSucceeded))
 		delta.deferEvent(corev1.EventTypeNormal, "Succeeded", "all workers exited successfully")
 		return r.maybeCleanupTTL(ctx, task, now)
 	}
@@ -613,8 +783,13 @@ func (r *TrainTaskReconciler) finishRound(ctx context.Context, task *trainjobv1a
 	switch reason {
 	case trainjobv1alpha1.ReasonPreempted:
 		task.Status.PreemptionCount++
+		delta.deferNotification(trainjobv1alpha1.ReasonPreempted)
 	case trainjobv1alpha1.ReasonNodeFailure:
 		task.Status.NodeFailureCount++
+		delta.deferNotification(trainjobv1alpha1.ReasonNodeFailure)
+	case trainjobv1alpha1.ReasonStallDetected:
+		task.Status.RestartCount++
+		delta.deferNotification(trainjobv1alpha1.ReasonStallDetected)
 	default:
 		task.Status.RestartCount++
 	}
@@ -671,11 +846,12 @@ func (r *TrainTaskReconciler) terminal(task *trainjobv1alpha1.TrainTask,
 	task.Status.CompletionTime = timePtr(now)
 	task.Status.NextRoundAfter = nil
 	delta.terminalTransition(phase, reason)
+	delta.deferNotification(string(phase))
 }
 
 func (r *TrainTaskReconciler) endRun(task *trainjobv1alpha1.TrainTask,
 	now time.Time, reason string, delta *roundMetricDelta) {
-	r.closeSegment(task, now, reason)
+	delta.recordClosedSegment(r.closeSegment(task, now, reason))
 	delta.roundTermination(reason)
 	round := render.Round{RunID: task.Spec.RunID, Round: max(task.Status.Round, 1)}
 	task.Status.StartedRound = 0
@@ -690,12 +866,14 @@ func (r *TrainTaskReconciler) endRun(task *trainjobv1alpha1.TrainTask,
 	task.Status.CompletionTime = timePtr(now)
 	task.Status.NextRoundAfter = nil
 	delta.terminalTransition(phase, reason)
+	delta.deferNotification(string(phase))
+	delta.deferNotification(reason)
 	delta.deferEvent(corev1.EventTypeWarning, reason, task.Status.Message)
 }
 
 func (r *TrainTaskReconciler) stopRound(task *trainjobv1alpha1.TrainTask,
 	now time.Time, reason string, delta *roundMetricDelta) {
-	r.closeSegment(task, now, reason)
+	delta.recordClosedSegment(r.closeSegment(task, now, reason))
 	delta.roundTermination(reason)
 	round := render.Round{RunID: task.Spec.RunID, Round: max(task.Status.Round, 1)}
 	task.Status.StartedRound = 0

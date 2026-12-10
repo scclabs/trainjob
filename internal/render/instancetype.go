@@ -59,6 +59,8 @@ type InstanceTypeShape struct {
 	Memory           string
 	GPUs             int32
 	GPUModel         string
+	GPUResourceName  string
+	TopologyDomain   string
 	EphemeralStorage string
 	RDMA             *InstanceTypeRDMA
 	NodeSelector     map[string]string
@@ -71,6 +73,8 @@ type rawInstanceType struct {
 		Memory           *resource.Quantity `json:"memory"`
 		GPU              *int32             `json:"gpu"`
 		GPUModel         string             `json:"gpuModel"`
+		GPUResourceName  string             `json:"gpuResourceName"`
+		TopologyDomain   string             `json:"topologyDomain"`
 		EphemeralStorage *resource.Quantity `json:"ephemeralStorage"`
 		RDMA             *struct {
 			Mode        string              `json:"mode"`
@@ -105,9 +109,11 @@ func ParseInstanceType(obj *unstructured.Unstructured) (InstanceTypeShape, error
 	}
 
 	shape := InstanceTypeShape{
-		CPU:      raw.Spec.CPU.String(),
-		Memory:   raw.Spec.Memory.String(),
-		GPUModel: raw.Spec.GPUModel,
+		CPU:             raw.Spec.CPU.String(),
+		Memory:          raw.Spec.Memory.String(),
+		GPUModel:        raw.Spec.GPUModel,
+		GPUResourceName: strings.TrimSpace(raw.Spec.GPUResourceName),
+		TopologyDomain:  strings.TrimSpace(raw.Spec.TopologyDomain),
 	}
 	if raw.Spec.GPU != nil {
 		if *raw.Spec.GPU < 0 {
